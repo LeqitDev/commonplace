@@ -13,8 +13,8 @@ import {
 	localModel,
 	readResponse,
 	summarise,
-	type Item,
-	type Summary
+	useModel,
+	type Item
 } from './triage.ts';
 
 const KEY = 'triage:device';
@@ -27,6 +27,8 @@ export interface Device {
 	key?: string;
 	/** A small generative model on the same server for one-line summaries (empty: none). */
 	summary?: string;
+	/** Only one of the two models fits in memory: unload one before the other runs. */
+	swap?: boolean;
 }
 const DEFAULTS: Device = { on: false, url: DEFAULT_URL, model: DEFAULT_MODEL };
 function load(): Device {
@@ -48,12 +50,16 @@ export function saveDevice(p: Partial<Device>) {
 
 export const triage = $state({
 	running: false,
+	/** The summary pass is running (after the decisions). */
+	summarising: false,
 	/** Answered by this tab since it was opened. */
 	done: 0,
 	/** On the server: mail of the window still without answers, with answers, corrected answers. */
 	waiting: 0,
 	total: 0,
 	labels: 0,
+	/** Personal/Orders mail still without a sentence of the summary model. */
+	summaries: 0,
 	error: null as string | null,
 	/** How long the last mail took (all rounds). */
 	ms: 0,
@@ -61,10 +67,25 @@ export const triage = $state({
 	summaryError: null as string | null
 });
 
-type Pending = { items: Item[]; waiting: number; done: number; labels: number };
+type Status = { waiting: number; done: number; labels: number; summaries: number };
+type Pending = Status & { items: Item[] };
 
 const model = (d: Device = device) =>
 	localModel({ url: d.url, model: d.model, key: d.key || undefined, timeout: 120_000 });
+
+/** With `swap`: put `name` in memory and take the other model out (once per pass, not per mail). */
+const swapTo = (name: string, other: string | undefined, d: Device = device) =>
+	d.swap && other
+		? useModel({ url: d.url, model: name, other, key: d.key || undefined })
+		: Promise.resolve();
+
+const show = (r: Status) =>
+	Object.assign(triage, {
+		waiting: r.waiting,
+		total: r.done,
+		labels: r.labels,
+		summaries: r.summaries
+	});
 
 /** What went wrong, in words: a network error means the browser couldn't reach the model at all. */
 const explain = (e: unknown) =>
@@ -75,68 +96,87 @@ const explain = (e: unknown) =>
 			: (e as Error).message;
 
 export async function refreshStatus() {
-	const r = await api<Pending>('/api/mail/triage?limit=0');
-	Object.assign(triage, { waiting: r.waiting, total: r.done, labels: r.labels });
+	show(await api<Pending>('/api/mail/triage?limit=0'));
 }
 
+/** Two passes, so the two models never have to be in memory together: the decisions about all
+ *  waiting mail, then the summaries of Personal and Orders mail that has none yet. */
 async function run() {
 	triage.running = true;
 	triage.error = null;
-	let failures = 0;
 	try {
-		for (;;) {
-			const r = await api<Pending>('/api/mail/triage?limit=5');
-			Object.assign(triage, { waiting: r.waiting, total: r.done, labels: r.labels });
-			if (!r.items.length) break;
-			for (const item of r.items) {
-				if (!device.on) return;
-				const t0 = performance.now();
-				let answers;
-				try {
-					answers = await decide(item, model());
-					failures = 0;
-				} catch (e) {
-					// unreachable: stop; one mail the model refuses (too long …): skip it, it comes back later
-					if (e instanceof TypeError || ++failures >= 3) throw e;
-					triage.error = explain(e);
-					continue;
-				}
-				triage.ms = Math.round(performance.now() - t0);
-				const s = await api<Summary>('/api/mail/triage', {
-					method: 'POST',
-					body: JSON.stringify({
-						msgid: item.msgid,
-						model: device.model,
-						version: VERSION,
-						answers
-					})
-				});
-				if (device.summary && (s.tab === 'personal' || s.tab === 'orders')) await summary(item);
-				triage.done++;
-				triage.waiting = Math.max(0, triage.waiting - 1);
-			}
-		}
+		await decisions();
+		if (device.on && device.summary) await summaries();
 	} catch (e) {
 		triage.error = explain(e);
 	} finally {
 		triage.running = false;
+		triage.summarising = false;
 	}
 }
 
-/** One sentence about a mail from the summary model; a failure doesn't stop the triage. */
-async function summary(item: Item) {
-	try {
-		const text = await summarise(item, {
-			url: device.url,
-			model: device.summary!,
-			key: device.key || undefined
-		});
-		triage.summaryError = null;
-		if (text)
+async function decisions() {
+	let failures = 0;
+	let loaded = false;
+	for (;;) {
+		const r = await api<Pending>('/api/mail/triage?limit=5');
+		show(r);
+		if (!r.items.length) return;
+		if (!loaded) await swapTo(device.model, device.summary);
+		loaded = true;
+		for (const item of r.items) {
+			if (!device.on) return;
+			const t0 = performance.now();
+			let answers;
+			try {
+				answers = await decide(item, model());
+				failures = 0;
+			} catch (e) {
+				// unreachable: stop; one mail the model refuses (too long …): skip it, it comes back later
+				if (e instanceof TypeError || ++failures >= 3) throw e;
+				triage.error = explain(e);
+				continue;
+			}
+			triage.ms = Math.round(performance.now() - t0);
 			await api('/api/mail/triage', {
 				method: 'POST',
-				body: JSON.stringify({ msgid: item.msgid, summary: text })
+				body: JSON.stringify({ msgid: item.msgid, model: device.model, version: VERSION, answers })
 			});
+			triage.done++;
+			triage.waiting = Math.max(0, triage.waiting - 1);
+		}
+	}
+}
+
+/** One sentence per Personal/Orders mail from the summary model. The first failure ends the pass
+ *  (the mail would come back at once) without stopping the triage; the next run tries again. */
+async function summaries() {
+	let loaded = false;
+	try {
+		for (;;) {
+			const r = await api<Status & { items: Pick<Item, 'msgid' | 'state'>[] }>(
+				'/api/mail/triage?summaries=5'
+			);
+			show(r);
+			if (!r.items.length) break;
+			triage.summarising = true;
+			if (!loaded) await swapTo(device.summary!, device.model);
+			loaded = true;
+			for (const item of r.items) {
+				if (!device.on || !device.summary) return;
+				const text = await summarise(item, {
+					url: device.url,
+					model: device.summary,
+					key: device.key || undefined
+				});
+				await api('/api/mail/triage', {
+					method: 'POST',
+					body: JSON.stringify({ msgid: item.msgid, summary: text })
+				});
+				triage.summaries = Math.max(0, triage.summaries - 1);
+			}
+		}
+		triage.summaryError = null;
 	} catch (e) {
 		triage.summaryError = explain(e);
 	}
@@ -185,9 +225,11 @@ export function startTriage(onMail: (fn: () => void) => () => void) {
 export async function testModel(d: Device = device) {
 	const t0 = performance.now();
 	const q = { type: 'predicate' as const, name: 'test', instructions: 'Is this a test?' };
-	const res = await model(d)({ input: 'This is a test.', questions: [q] }).catch((e) => {
-		throw new Error(explain(e));
-	});
+	const res = await swapTo(d.model, d.summary, d)
+		.then(() => model(d)({ input: 'This is a test.', questions: [q] }))
+		.catch((e) => {
+			throw new Error(explain(e));
+		});
 	readResponse(res, [{ ...q, items: [] }]);
 	return Math.round(performance.now() - t0);
 }

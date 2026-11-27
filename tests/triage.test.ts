@@ -110,6 +110,73 @@ describe('requests', () => {
 	test('the version follows the question set', () => {
 		expect(t.VERSION).toMatch(/^[0-9a-f]{8}$/);
 	});
+
+	test('summaries: room for thinking, thoughts dropped, a cut-off answer throws', async () => {
+		const real = globalThis.fetch;
+		let sent: { max_tokens?: number } = {};
+		const answer = (content: string, finish_reason = 'stop') =>
+			(async (_: URL | RequestInfo, init?: RequestInit) => {
+				sent = JSON.parse(String(init?.body));
+				return Response.json({ choices: [{ message: { content }, finish_reason }] });
+			}) as typeof fetch;
+		const item = { state: JSON.stringify({ email: { from: 'a', subject: 'b', body: 'c' } }) };
+		const o = { url: 'http://127.0.0.1:1234', model: 'gemma' };
+		try {
+			globalThis.fetch = answer('<think>The sender wants…</think>\n"Pay the invoice by Friday."');
+			expect(await t.summarise(item, o)).toBe('Pay the invoice by Friday.');
+			expect(sent.max_tokens).toBe(t.SUMMARY_TOKENS);
+			// nothing to say: saved as such
+			globalThis.fetch = answer('');
+			expect(await t.summarise(item, o)).toBe('');
+			// still thinking when the tokens ran out: asked again next time
+			globalThis.fetch = answer('<think>Hmm, let me see', 'length');
+			await expect(t.summarise(item, o)).rejects.toThrow(/tokens/);
+		} finally {
+			globalThis.fetch = real;
+		}
+	});
+
+	test('one model at a time: the other is unloaded, this one loaded (LM Studio REST API)', async () => {
+		const real = globalThis.fetch;
+		const calls: string[] = [];
+		const stub = (loaded: Record<string, string[]>, list = true) =>
+			(async (input: URL | RequestInfo, init?: RequestInit) => {
+				const path = new URL(String(input)).pathname;
+				calls.push(init?.body ? `${path} ${init.body}` : path);
+				if (path === '/api/v1/models')
+					return list
+						? Response.json({
+								models: Object.entries(loaded).map(([key, ids]) => ({
+									key,
+									loaded_instances: ids.map((id) => ({ id }))
+								}))
+							})
+						: new Response('not found', { status: 404 });
+				return Response.json({ ok: true });
+			}) as typeof fetch;
+		const o = { url: 'http://127.0.0.1:1234', model: 'glide', other: 'gemma' };
+		try {
+			globalThis.fetch = stub({ glide: [], gemma: ['gemma:2'], qwen: ['qwen'] });
+			await t.useModel(o);
+			expect(calls).toEqual([
+				'/api/v1/models',
+				'/api/v1/models/unload {"instance_id":"gemma:2"}',
+				'/api/v1/models/load {"model":"glide"}'
+			]);
+			// already in memory: nothing to do
+			calls.length = 0;
+			globalThis.fetch = stub({ glide: ['glide'], gemma: [] });
+			await t.useModel(o);
+			expect(calls).toEqual(['/api/v1/models']);
+			// an LM Studio without the API: left to JIT loading
+			calls.length = 0;
+			globalThis.fetch = stub({}, false);
+			await t.useModel(o);
+			expect(calls).toEqual(['/api/v1/models']);
+		} finally {
+			globalThis.fetch = real;
+		}
+	});
 });
 
 describe('answers', () => {
@@ -538,34 +605,52 @@ describe('facts, waiting mail, answers and labels (server)', () => {
 	});
 
 	test('DHL Parcel DE: request and answers', async () => {
-		const { parseDhl, requestXml } = await import('../src/modules/mail/server/parcels.ts');
-		expect(requestXml('00340434000000000017', { user: 'me', password: 'a"b' })).toBe(
-			'<?xml version="1.0" encoding="UTF-8" standalone="no"?><data appname="me" password="a&quot;b" request="d-get-piece-detail" language-code="de" piece-code="00340434000000000017"/>'
+		const { parseDhl, requestXml, DhlLoginError } =
+			await import('../src/modules/mail/server/parcels.ts');
+		expect(requestXml(['00340434000000000017', 'JJD1'], { user: 'me', password: 'a"b' })).toBe(
+			'<?xml version="1.0" encoding="UTF-8" standalone="no"?><data request="get-status-for-public-user" appname="me" password="a&quot;b" language-code="de"><data piece-code="00340434000000000017;JJD1"/></data>'
 		);
-		// the shape of a d-get-piece-detail answer (written from memory of DHL's documentation)
-		const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<data name="pieceshipmentlist" code="0" request-id="x">
-	<data name="pieceshipment" error-status="0" piece-code="00340434000000000017"
-		status="Die Sendung wurde in das Zustellfahrzeug geladen." short-status="In Zustellung"
-		status-timestamp="25.11.2026 08:12" event-location="Köln" delivery-event-flag="0" ice="LDTMV">
-		<data name="pieceEventList" piece-code="00340434000000000017">
-			<data name="pieceEvent" event-timestamp="24.11.2026 18:40" event-status="Die Sendung wurde im Start-Paketzentrum bearbeitet." event-location="Bremen"/>
-			<data name="pieceEvent" event-timestamp="25.11.2026 08:12" event-status="Die Sendung wurde in das Zustellfahrzeug geladen." event-location="Köln"/>
-		</data>
-	</data>
+		expect(requestXml(['1'])).toBe(
+			'<?xml version="1.0" encoding="UTF-8" standalone="no"?><data request="get-status-for-public-user" language-code="de"><data piece-code="1"/></data>'
+		);
+		// the shape of a get-status-for-public-user answer (DHL's documentation)
+		const xml = `<?xml version="1.0" encoding="UTF-8" ?>
+<data request-id="379d9788-5a8e-49dd-9f7e-d30e17746c2a">
+<data name="piece-status-public-list" code="0">
+	<data name="piece-status-public" searched-piece-code="00340434000000000017" piece-code="00340434000000000017"
+		piece-status="0" error-status="0" last-event-timestamp="25.11.2026 08:12"
+		status="Die Sendung wurde in das   Zustellfahrzeug geladen." delivery-event-flag="0"
+		ice="LDTMV" ric="MVMTV" event-location="Köln" delivery-date="26.11.2026"
+		delivery-timeframe-from="10:00" delivery-timeframe-to="13:00" />
+	<data name="piece-status-public" searched-piece-code="340434000000000024" piece-code="340434000000000024"
+		piece-status="0" error-status="0" last-event-timestamp="11.03.2026 11:59"
+		status="Die Sendung wurde ausgeliefert." delivery-event-flag="1" ice="DLVRD" event-location="" />
+</data>
 </data>`;
-		expect(parseDhl('00340434000000000017', xml)).toEqual({
+		const got = parseDhl(['00340434000000000017', '00340434000000000024', 'JJD1'], xml);
+		expect(got.get('00340434000000000017')).toEqual({
 			number: '00340434000000000017',
 			code: 'transit',
 			status: 'Die Sendung wurde in das Zustellfahrzeug geladen.',
 			location: 'Köln',
-			at: new Date(2026, 10, 25, 8, 12).toISOString()
+			at: new Date(2026, 10, 25, 8, 12).toISOString(),
+			eta: new Date(2026, 10, 26, 10, 0).toISOString()
 		});
-		const delivered = xml.replace('delivery-event-flag="0"', 'delivery-event-flag="1"');
-		expect(parseDhl('1', delivered).code).toBe('delivered');
+		// the answer drops leading zeros
+		expect(got.get('00340434000000000024')?.code).toBe('delivered');
+		expect(got.get('JJD1')).toEqual({ number: 'JJD1', error: 'not found yet' });
 		expect(
-			parseDhl('1', '<data name="pieceshipmentlist" code="100" error="Keine Daten gefunden."/>')
+			parseDhl(
+				['1'],
+				'<data><data name="piece-status-public-list" code="100" error="Keine Daten gefunden."/></data>'
+			).get('1')
 		).toEqual({ number: '1', error: 'not found yet (Keine Daten gefunden.)' });
+		expect(() =>
+			parseDhl(
+				['1'],
+				'<data name="piece-status-public-list" code="5" error="Anmeldung fehlgeschlagen."/>'
+			)
+		).toThrow(DhlLoginError);
 		// DHL's mail links its tracking page through custcomm.dhl.de
 		expect(
 			tri.trackingOf('Ihr Paket ist unterwegs.', 'noreply@dhl.de', [
@@ -685,7 +770,19 @@ describe('facts, waiting mail, answers and labels (server)', () => {
 		expect(rowOf().triage?.answers['Action needed?']).toBe(0.9);
 		expect(rowOf().triage?.replied).toBeUndefined();
 
-		// the summary model's sentence
+		// the summary model's sentence: Personal/Orders mail waits for it in a pass of its own; an empty
+		// one means "nothing to say" and isn't asked again
+		const unsummarised = () =>
+			tri
+				.needsSummary(10)
+				.map((i) => i.msgid)
+				.filter((m) => m.endsWith('@uni>'));
+		expect(unsummarised()).toEqual(['<t1@uni>']);
+		expect(JSON.parse(tri.needsSummary(10).find((i) => i.msgid === '<t1@uni>')!.state)).toEqual(s);
+		expect(tri.status().summaries).toBeGreaterThanOrEqual(1);
+		tri.saveSummary({ msgid: '<t1@uni>', summary: ' ' });
+		expect(unsummarised()).toEqual([]);
+		expect(rowOf().triage?.summary).toBeUndefined();
 		expect(
 			tri.saveSummary({ msgid: '<t1@uni>', summary: '  Correct sheet 5 by Friday. ' })
 		).toEqual({

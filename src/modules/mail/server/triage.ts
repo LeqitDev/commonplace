@@ -11,7 +11,7 @@ import type { Email } from 'postal-mime';
 import { db, get, list } from '#lib/server/db.ts';
 import * as store from './mailstore.ts';
 import { enabledAccounts, inviteOf, isPicture, mdTable, parseMessage, triaged } from './mail.ts';
-import { parcelsOf, track } from './parcels.ts';
+import { parcelsOf, parcelsOn, track } from './parcels.ts';
 import {
 	BY_NAME,
 	VERSION,
@@ -566,11 +566,29 @@ export async function pending(limit: number): Promise<Item[]> {
 	return out;
 }
 
+// Personal and Orders mail of the window that the summary model hasn't written about yet (`''` =
+// it had nothing to say: not asked again). Asked in a pass of its own after the decisions, so a GPU
+// that can't hold both models swaps once per run, not once per mail.
+const UNSUMMARISED = `FROM triage WHERE version = $version AND date >= $since
+	AND bucket IN ('personal', 'orders') AND summary IS NULL`;
+const unsummarisedArgs = () => ({ $version: VERSION, $since: since() });
+
+/** Triaged mail waiting for the summary model, newest first (only the state: all it needs). */
+export function needsSummary(limit: number): Pick<Item, 'msgid' | 'state'>[] {
+	if (limit <= 0) return [];
+	return store.mdb
+		.query<Pick<Item, 'msgid' | 'state'>, Record<string, string | number>>(
+			`SELECT msgid, state ${UNSUMMARISED} ORDER BY date DESC LIMIT $limit`
+		)
+		.all({ ...unsummarisedArgs(), $limit: limit });
+}
+
 export function status() {
 	const n = (sql: string, args: Record<string, string>) =>
 		store.mdb.query<{ n: number }, Record<string, string>>(sql).get(args)?.n ?? 0;
 	return {
 		waiting: n(`SELECT count(DISTINCT msgid) AS n ${PENDING}`, pendingArgs()),
+		summaries: n(`SELECT count(*) AS n ${UNSUMMARISED}`, unsummarisedArgs()),
 		done: n('SELECT count(*) AS n FROM triage WHERE version = $version AND date >= $since', {
 			$version: VERSION,
 			$since: since()
@@ -660,14 +678,35 @@ export async function save(b: {
 	return s;
 }
 
-/** The sentence of the summary model about a triaged message (`''` takes it back). */
+/** Order mail of the last 30 days whose DHL numbers aren't tracked yet (triaged before the key was
+ *  set, or moved to Orders by a rule): looked for once more. Run at startup. */
+export async function backfillParcels() {
+	if (!parcelsOn()) return;
+	const rows = store.mdb
+		.query<{ msgid: string }, [string]>(
+			`SELECT msgid FROM triage WHERE bucket = 'orders' AND date >= ?
+			AND msgid NOT IN (SELECT msgid FROM parcels)`
+		)
+		.all(new Date(Date.now() - 30 * 86_400_000).toISOString());
+	for (const { msgid } of rows) {
+		const row = rowOf(msgid);
+		if (!row) continue;
+		try {
+			const { parcels } = await prepareRow(row);
+			if (parcels.length) track(parcels, row.thread, msgid);
+		} catch {
+			/* the .eml is gone: the next sync brings it back */
+		}
+	}
+}
+
+/** The sentence of the summary model about a triaged message (`''`: it had nothing to say, which
+ *  isn't asked again). */
 export function saveSummary(b: { msgid?: unknown; summary?: unknown }) {
 	if (typeof b.msgid !== 'string' || typeof b.summary !== 'string')
 		error(400, 'msgid and summary needed');
 	const text = b.summary.replace(/\s+/g, ' ').trim().slice(0, 300);
-	const r = store.mdb
-		.query('UPDATE triage SET summary = ? WHERE msgid = ?')
-		.run(text || null, b.msgid);
+	const r = store.mdb.query('UPDATE triage SET summary = ? WHERE msgid = ?').run(text, b.msgid);
 	if (!r.changes) error(404, 'This message has no triage');
 	announce();
 	return { ok: true };

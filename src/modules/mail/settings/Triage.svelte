@@ -118,10 +118,26 @@
 		<span></span>
 		<span class="text-[12.5px] text-muted-foreground">
 			A small chat model on the same server writes one sentence about each Personal and Orders mail,
-			shown in the list and the reader. Needs a few GB of memory beside the triage model.
+			shown in the list and the reader. It runs after the triage model is done with all waiting
+			mail.
 			{#if triage.summaryError}<br /><TriangleAlert class="inline size-3.5" />
 				{triage.summaryError}{/if}
 		</span>
+	</div>
+	<div class={row}>
+		<div class="min-w-0 flex-[1_1_220px]">
+			<label for="tr-swap" class="font-medium">Load one model at a time</label>
+			<div class="text-muted-foreground">
+				For a GPU that can't hold both models: LM Studio unloads one before the other runs (a few
+				seconds per switch, at most twice per run).
+			</div>
+		</div>
+		<Switch
+			id="tr-swap"
+			checked={!!device.swap}
+			disabled={!device.summary}
+			onCheckedChange={(swap) => saveDevice({ swap: swap || undefined })}
+		/>
 	</div>
 	<div class="{row} text-[13px]">
 		<button class={soft} disabled={testing} onclick={test}>
@@ -138,11 +154,15 @@
 		{/if}
 		<span class="flex-1"></span>
 		<span class="text-muted-foreground tabular-nums" role="status">
-			{#if triage.running}
+			{#if triage.summarising}
+				<LoaderCircle class="mr-1 inline size-3.5 animate-spin" />Summarising · {triage.summaries}
+				waiting
+			{:else if triage.running}
 				<LoaderCircle class="mr-1 inline size-3.5 animate-spin" />Triaging · {triage.waiting} waiting
 			{:else}
 				{triage.total} triaged{#if triage.waiting}
-					· {triage.waiting} waiting{/if}
+					· {triage.waiting} waiting{/if}{#if device.summary && triage.summaries}
+					· {triage.summaries} without summary{/if}
 			{/if}
 			{#if triage.ms}· {(triage.ms / 1000).toFixed(1)} s per mail{/if}
 		</span>

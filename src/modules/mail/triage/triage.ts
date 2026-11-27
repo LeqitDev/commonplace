@@ -529,8 +529,14 @@ export function summary(
 
 // ---------------------------------------------------------------- summaries (optional, generative)
 
-/** One sentence about a mail from a small generative model (LM Studio's OpenAI-compatible chat API
- *  on the same server as the decision model). */
+/** Room for the sentence and, with a model that thinks, its thoughts. */
+export const SUMMARY_TOKENS = 1024;
+
+/** One sentence about a mail from a generative model (LM Studio's OpenAI-compatible chat API on the
+ *  same server as the decision model). The token limit leaves room for a model that thinks first
+ *  (a ceiling: one that doesn't still stops after its sentence); thinking inline in `<think>` is
+ *  dropped, LM Studio's separate `reasoning_content` isn't read. An answer cut off before any
+ *  sentence throws, so it is asked again instead of being saved as "nothing to say". */
 export async function summarise(
 	item: Pick<Item, 'state'>,
 	o: { url: string; model: string; key?: string; timeout?: number }
@@ -548,7 +554,7 @@ export async function summarise(
 		body: JSON.stringify({
 			model: o.model,
 			temperature: 0,
-			max_tokens: 80,
+			max_tokens: SUMMARY_TOKENS,
 			messages: [
 				{
 					role: 'system',
@@ -561,19 +567,70 @@ export async function summarise(
 				}
 			]
 		}),
-		signal: AbortSignal.timeout(o.timeout ?? 60_000)
+		signal: AbortSignal.timeout(o.timeout ?? 180_000)
 	});
 	const json = (await res.json().catch(() => null)) as {
-		choices?: { message?: { content?: string } }[];
+		choices?: { message?: { content?: string }; finish_reason?: string }[];
 		error?: unknown;
 	} | null;
 	if (!res.ok) throw new Error(errorText(json?.error) || `${res.status} ${res.statusText}`);
-	return (json?.choices?.[0]?.message?.content ?? '')
+	const choice = json?.choices?.[0];
+	const text = (choice?.message?.content ?? '')
 		.replace(/<think>[\s\S]*?(<\/think>|$)/g, '')
 		.replace(/\s+/g, ' ')
 		.trim()
 		.replace(/^["„“]|["“”]$/g, '')
 		.slice(0, 240);
+	if (!text && choice?.finish_reason === 'length')
+		throw new Error(
+			`The summary model used all ${SUMMARY_TOKENS} tokens before writing its sentence (thinking too long?). Turn thinking off for it in LM Studio.`
+		);
+	return text;
+}
+
+/** Make `model` the one in memory: instances of `other` are unloaded first, then `model` is loaded
+ *  unless it is already (LM Studio's native REST API, 0.4+). For a GPU that can't hold the decision
+ *  and the summary model together. Without that API (older LM Studio) nothing happens and the
+ *  requests rely on JIT loading with Auto-Evict. */
+export async function useModel(o: {
+	url: string;
+	model: string;
+	other: string;
+	key?: string;
+	timeout?: number;
+}) {
+	const headers = {
+		'content-type': 'application/json',
+		...(o.key && { authorization: `Bearer ${o.key}` })
+	};
+	const call = (path: string, body?: object, timeout = 10_000) =>
+		fetch(new URL(path, o.url), {
+			method: body ? 'POST' : 'GET',
+			headers,
+			...(body && { body: JSON.stringify(body) }),
+			signal: AbortSignal.timeout(timeout)
+		});
+	let models: { key: string; loaded_instances?: { id: string }[] }[];
+	try {
+		const res = await call('/api/v1/models');
+		if (!res.ok) return;
+		models = ((await res.json()) as { models?: typeof models }).models ?? [];
+	} catch {
+		return;
+	}
+	const loaded = (name: string) =>
+		models.flatMap((m) =>
+			(m.loaded_instances ?? []).filter((i) => m.key === name || i.id === name)
+		);
+	for (const i of loaded(o.other)) await call('/api/v1/models/unload', { instance_id: i.id });
+	if (loaded(o.model).length) return;
+	const res = await call('/api/v1/models/load', { model: o.model }, o.timeout ?? 180_000);
+	if (!res.ok) {
+		const json = (await res.json().catch(() => null)) as { error?: unknown } | null;
+		throw new Error(
+			`Couldn't load ${o.model}: ${errorText(json?.error) || `${res.status} ${res.statusText}`}`
+		);
+	}
 }
 
 /** "now", "today", "tomorrow", "Mon", "3 Dec"; "overdue" once it has passed. */
