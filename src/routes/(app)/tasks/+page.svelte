@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PageBar from '#lib/components/app/PageBar.svelte';
 	import { page } from '$app/state';
 	import * as Tabs from '#lib/components/ui/tabs/index.ts';
 	import TaskItem from '#modules/tasks/TaskItem.svelte';
@@ -56,31 +57,36 @@
 	}
 </script>
 
-<div class="mx-auto flex h-full w-full max-w-3xl flex-col gap-4 overflow-y-auto p-6">
-	<input
-		class="h-10 w-full rounded-md border border-input bg-transparent px-3 text-sm"
-		placeholder="Add a task to the inbox…  (Enter)"
-		onkeydown={quickAdd}
-	/>
-	<Tabs.Root bind:value={tab}>
-		<Tabs.List>
-			{#each Object.entries(TABS) as [k, label] (k)}
-				<Tabs.Trigger value={k}
-					>{label}
-					<span class="ml-1 text-xs text-muted-foreground"
-						>{lists[k as keyof typeof TABS].length}</span
-					></Tabs.Trigger
-				>
-			{/each}
-		</Tabs.List>
-		{#each Object.keys(TABS) as k (k)}
-			<Tabs.Content value={k} class="mt-2">
-				{#each lists[k as keyof typeof TABS] as t (t.id)}
-					<TaskItem task={t} nested={k !== 'done'} />
-				{:else}
-					<p class="py-10 text-center text-sm text-muted-foreground">Nothing here.</p>
+<div class="flex h-full min-h-0 flex-col">
+	<PageBar />
+	<div class="min-h-0 flex-1 overflow-y-auto">
+		<div class="mx-auto flex w-full max-w-3xl flex-col gap-4 p-6">
+			<input
+				class="h-10 w-full rounded-md border border-input bg-transparent px-3 text-sm"
+				placeholder="Add a task to the inbox…  (Enter)"
+				onkeydown={quickAdd}
+			/>
+			<Tabs.Root bind:value={tab}>
+				<Tabs.List>
+					{#each Object.entries(TABS) as [k, label] (k)}
+						<Tabs.Trigger value={k}
+							>{label}
+							<span class="ml-1 text-xs text-muted-foreground"
+								>{lists[k as keyof typeof TABS].length}</span
+							></Tabs.Trigger
+						>
+					{/each}
+				</Tabs.List>
+				{#each Object.keys(TABS) as k (k)}
+					<Tabs.Content value={k} class="mt-2">
+						{#each lists[k as keyof typeof TABS] as t (t.id)}
+							<TaskItem task={t} nested={k !== 'done'} />
+						{:else}
+							<p class="py-10 text-center text-sm text-muted-foreground">Nothing here.</p>
+						{/each}
+					</Tabs.Content>
 				{/each}
-			</Tabs.Content>
-		{/each}
-	</Tabs.Root>
+			</Tabs.Root>
+		</div>
+	</div>
 </div>

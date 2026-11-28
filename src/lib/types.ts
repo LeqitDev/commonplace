@@ -12,7 +12,7 @@ export interface Project extends Base {
 	color?: string;
 	icon?: string | null; // lucide icon name (PascalCase), default folder
 	archived?: boolean;
-	/** Name of the group it is listed under in the sidebar. */
+	/** Name of the group it is listed under in the project menu. */
 	group?: string | null;
 	/** Pinned links, shown on the project page: external URLs or paths inside the app. */
 	links?: { title: string; url: string }[];
@@ -142,6 +142,9 @@ export interface Feed extends Base {
 	projectIds?: string[]; // for show = 'projects'
 	/** Events that have left the sync window (older than 90 days) are kept instead of dropped. */
 	keepPast?: boolean;
+	/** "Copy to CalDAV": its events are also written into the CalDAV calendar (read-only there:
+	 *  the next sync overwrites changes). Missing = off. */
+	reexport?: boolean;
 	lastSync?: string;
 	error?: string | null;
 }
@@ -330,6 +333,8 @@ export interface Settings extends Base {
 	/** Typst template for flashcard boxes; `%box_content%` marks where front/back go. */
 	cardTemplate?: string;
 	firstDay?: number;
+	/** How the app switcher opens: a row of tiles (missing) or the name rolls in place. */
+	switcher?: 'tiles' | 'roll';
 	/** Pen presets of the canvas pen bar. */
 	pens?: import('./canvas.ts').Pen[];
 	/** Parts switched off (`false`); missing = on. */

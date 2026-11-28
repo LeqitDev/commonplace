@@ -121,7 +121,7 @@ Account setup:
 - **Gmail**: turn on 2-Step Verification, then create an app password (Google Account → Security → App passwords) and enter it as the password. IMAP is on by default for new accounts; otherwise turn it on in Gmail → Settings → Forwarding and POP/IMAP.
 - **iCloud**: create an app-specific password at account.apple.com → Sign-In and Security → App-Specific Passwords. The username is your iCloud address.
 - **Other**: IMAP server as `host:port` (993 = TLS, 143 = STARTTLS). `MAIL_TLS_INSECURE=true` accepts a self-signed certificate.
-- **Proxy**: the browser gets mail changes through a server-sent events stream (`/api/mail/events`). Nginx Proxy Manager passes it through as long as it doesn't buffer it; the app sends `X-Accel-Buffering: no` for that. If the sidebar counts only change after a reload, check the proxy host's custom config for `proxy_buffering`.
+- **Proxy**: the browser gets mail changes through a server-sent events stream (`/api/mail/events`). Nginx Proxy Manager passes it through as long as it doesn't buffer it; the app sends `X-Accel-Buffering: no` for that. If the unread counts only change after a reload, check the proxy host's custom config for `proxy_buffering`.
 
 ### Mail triage (local model)
 
@@ -151,7 +151,7 @@ The optional parts are modules: `calendar`, `tasks`, `mail`, `triage` (needs mai
   - Their pages go to the home page and their API answers 404.
   - The build stops with a message if a module's requirement is missing.
   - Locally: `MODULES=calendar,tasks bun run build` (or `bun run dev`).
-- **Switch built modules off** in Settings → General → Features. They disappear from the sidebar, the palette, the keys and the settings, and their syncing stops.
+- **Switch built modules off** in Settings → General → Features. They disappear from the app switcher, the palette, the keys and the settings, and their syncing stops.
 
 Nothing is deleted either way: data of a left-out or switched-off module stays in the database and comes back with the module.
 

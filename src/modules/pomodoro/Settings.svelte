@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { saveSettings, settings } from '#lib/data.svelte.ts';
-	import { card, h2, tabPanel } from '#lib/components/settings/styles.ts';
+	import { card, tabPanel } from '#lib/components/settings/styles.ts';
 
 	const s = $derived(settings());
 	const rows = [
@@ -11,8 +11,7 @@
 	] as const;
 </script>
 
-<div role="tabpanel" aria-labelledby="h-pomo" class={tabPanel}>
-	<h2 id="h-pomo" class="{h2} pr-9">Pomodoro</h2>
+<div class={tabPanel}>
 	<div class={card}>
 		{#each rows as [k, label, unit] (k)}
 			<div class="flex h-13 items-center gap-2 border-t px-4 first:border-t-0">

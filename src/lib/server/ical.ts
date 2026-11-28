@@ -1,6 +1,7 @@
 // Events and tasks as RFC 5545 objects: CalEvent ⇄ VEVENT, Task ⇄ VTODO. Writing patches our
 // properties into the previous text of the resource, so what other apps put there survives.
 // What iCalendar has no property for goes into X-PLANNER-* properties.
+import { createHash } from 'node:crypto';
 import ICAL from 'ical.js';
 import { tzlib_get_ical_block } from 'timezones-ical-library';
 import { localIso, parseDate } from '../tasks.ts';
@@ -438,4 +439,65 @@ export function parse(ics: string): Parsed | null {
 		docs: [doc, ...overrides],
 		...(part?.[1] !== undefined && parent === part[0] && { parent })
 	};
+}
+
+// ---------------------------------------------------------------- external calendars
+
+/** The id of the external calendar a resource was copied from (by `feedResources`). */
+export function feedOf(ics: string): string | null {
+	try {
+		const v = new ICAL.Component(ICAL.parse(ics)).getFirstSubcomponent('vevent');
+		return (v && textOwn(v, 'feed')) ?? null;
+	} catch {
+		return null;
+	}
+}
+
+/** The UID (and resource name) of a feed event's copy in the CalDAV calendar. */
+export const feedUid = (feedId: string, uid: string) =>
+	`feed-${feedId}-${createHash('sha1').update(uid).digest('hex').slice(0, 20)}`;
+
+/** The events of an external calendar's texts (those whose UID is in `uids`) as resources of
+ *  their own, for the CalDAV calendar: one per UID (with its changed occurrences and timezones),
+ *  keyed by `feedUid()`. ORGANIZER and ATTENDEE go, or a scheduling server would send
+ *  invitations; events copied before (ours, from a feed of our own calendar) are left out. */
+export function feedResources(texts: string[], feedId: string, uids: Set<string>) {
+	const groups = new Map<string, { vevents: Comp[]; zones: Map<string, Comp> }>();
+	for (const t of texts) {
+		const cal = new ICAL.Component(ICAL.parse(t));
+		const tzs = new Map(
+			cal.getAllSubcomponents('vtimezone').map((z) => [String(z.getFirstPropertyValue('tzid')), z])
+		);
+		for (const v of cal.getAllSubcomponents('vevent')) {
+			const uid = text(v, 'uid');
+			if (!uid || !uids.has(uid) || textOwn(v, 'feed')) continue;
+			const g = groups.get(uid) ?? { vevents: [] as Comp[], zones: new Map<string, Comp>() };
+			groups.set(uid, g);
+			g.vevents.push(v);
+			for (const p of v.getAllProperties()) {
+				const tzid = p.getParameter('tzid');
+				if (typeof tzid !== 'string') continue;
+				// a TZID that came without its VTIMEZONE gets the tz database's (unless it's an alias)
+				const known = zone(tzid);
+				const z = tzs.get(tzid) ?? (known?.tzid === tzid ? known.component : null);
+				if (z) g.zones.set(tzid, z);
+			}
+		}
+	}
+	const out: Record<string, string> = {};
+	for (const [uid, g] of groups) {
+		const id = feedUid(feedId, uid);
+		const cal = calendar();
+		for (const z of g.zones.values()) cal.addSubcomponent(ICAL.Component.fromString(z.toString()));
+		for (const src of g.vevents) {
+			const v = ICAL.Component.fromString(src.toString());
+			v.updatePropertyWithValue('uid', id);
+			v.removeAllProperties('organizer');
+			v.removeAllProperties('attendee');
+			setOwn(v, 'feed', feedId);
+			cal.addSubcomponent(v);
+		}
+		out[id] = cal.toString();
+	}
+	return out;
 }

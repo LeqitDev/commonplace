@@ -2,6 +2,7 @@
 	// Beside the calendar: open tasks by when they are due; drag them onto the grid to schedule,
 	// drop a scheduled one back here to unschedule (the calendar's Draggable uses `onpanel`'s element).
 	import TaskItem from './TaskItem.svelte';
+	import MonthOverview from './MonthOverview.svelte';
 	import { Button } from '#lib/components/ui/button/index.ts';
 	import { db } from '#lib/data.svelte.ts';
 	import { due, isOpen, localIso } from '#lib/tasks.ts';
@@ -39,16 +40,13 @@
 {#if ui.calPane && !ui.focus}
 	<aside
 		bind:this={panel}
-		aria-label="Tasks"
-		class="relative flex w-[248px] shrink-0 flex-col gap-3 border-l px-2.5 py-3"
+		aria-label="Month and tasks"
+		class="relative flex w-70 shrink-0 flex-col gap-3.5 overflow-y-auto border-l px-2.5 pt-3 pb-3.5 text-[13px]"
 	>
-		<div class="flex items-center px-1.5">
-			<h2
-				class="grow text-[13px] font-semibold"
-				title="Drag onto the calendar to schedule. Drop back here to unschedule."
-			>
-				Tasks
-			</h2>
+		<MonthOverview />
+		<div class="mx-1.5 h-px shrink-0 bg-border"></div>
+		<div class="flex items-center pr-1.5 pl-2">
+			<h2 class="grow text-[13px] font-semibold">Tasks</h2>
 			<Button
 				size="icon-xs"
 				variant="ghost"
@@ -57,7 +55,7 @@
 				onclick={() => setCalPane(false)}><ChevronsRight /></Button
 			>
 		</div>
-		<div class="-mx-1 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-1">
+		<div class="flex flex-col gap-3">
 			{#each sections as s (s.title)}
 				<div class="flex flex-col gap-px">
 					<h3 class="px-1.5 pb-1 text-[11.5px] font-medium text-muted-foreground">{s.title}</h3>
@@ -67,6 +65,10 @@
 				<p class="px-1.5 text-[13px] text-muted-foreground">No open tasks.</p>
 			{/each}
 		</div>
+		<div class="grow"></div>
+		<p class="m-0 px-2 text-[11.5px] text-muted-foreground">
+			Drag onto the calendar to schedule. Drop back here to unschedule.
+		</p>
 		{#if unscheduling}
 			<!-- a scheduled task is dragged in the grid: the whole pane is the target -->
 			<div

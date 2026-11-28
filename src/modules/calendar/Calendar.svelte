@@ -14,7 +14,16 @@
 	import { bindKeys } from '#lib/shortcuts.ts';
 	import { service, slot } from '#lib/slots.svelte.ts';
 	import type { CalEvent, FeedEvent } from '#lib/types.ts';
-	import { addDays, format, getISOWeek, isSameMonth, isSameYear, isToday } from 'date-fns';
+	import {
+		addDays,
+		format,
+		getISOWeek,
+		isSameDay,
+		isSameMonth,
+		isSameYear,
+		isToday,
+		startOfDay
+	} from 'date-fns';
 	import { untrack, type Snippet } from 'svelte';
 	import { Button } from '#lib/components/ui/button/index.ts';
 	import ChevronLeft from '@lucide/svelte/icons/chevron-left';
@@ -23,6 +32,9 @@
 	import FileText from '@lucide/svelte/icons/file-text';
 	import Ellipsis from '@lucide/svelte/icons/ellipsis';
 	import PanelRight from '@lucide/svelte/icons/panel-right';
+	import Search from '@lucide/svelte/icons/search';
+	import Plus from '@lucide/svelte/icons/plus';
+	import Switcher from '#lib/components/app/Switcher.svelte';
 
 	let {
 		dragSource,
@@ -42,11 +54,38 @@
 	let title = $state('');
 	let subtitle = $state('');
 	let view = $state('');
+	/** Yesterday, today and the next three days: room for the month in the tasks pane. Named
+	 *  `timeGrid…` so it counts as a time grid wherever the type is checked. */
+	const ROLLING = 'timeGridRolling';
 	const views = [
-		{ type: 'timeGridDay', label: 'Day' },
-		{ type: 'timeGridWeek', label: 'Week' },
-		{ type: 'month', label: 'Month' }
+		{ type: 'timeGridDay', label: 'Day', key: 'd' },
+		{ type: ROLLING, label: '5 days', key: 'r' },
+		{ type: 'timeGridWeek', label: 'Week', key: 'w' },
+		{ type: 'month', label: 'Month', key: 'm' }
 	];
+	const yesterday = () => addDays(startOfDay(new Date()), -1);
+	/** The rolling view starts the day before today. */
+	function goToday() {
+		if (cal?.view.type === ROLLING) cal.gotoDate(yesterday());
+		else cal?.today();
+	}
+	function showView(type: string) {
+		if (!cal) return;
+		const { activeStart, activeEnd } = cal.view;
+		const now = new Date();
+		if (type === ROLLING && now >= activeStart && now < activeEnd)
+			cal.changeView(type, yesterday());
+		else cal.changeView(type);
+	}
+	/** Today's column is lighter, the weekend's a touch lighter than the week. */
+	const dayClass = ({ isToday: today, dow }: { isToday: boolean; dow: number }) =>
+		today ? 'cal-today' : dow === 0 || dow === 6 ? 'cal-wknd' : '';
+	/** In the rolling view the first two days say what they are. */
+	function dayTag(date: Date, type: string) {
+		if (type !== ROLLING) return '';
+		const tag = isToday(date) ? 'Today' : isSameDay(date, yesterday()) ? 'Yesterday' : '';
+		return tag && `<span class="dh-tag">${tag}</span>`;
+	}
 	function setTitle() {
 		if (!cal) return;
 		const v = cal.view;
@@ -55,11 +94,16 @@
 		if (v.type === 'timeGridDay') {
 			title = format(s, 'EEEE, d MMMM yyyy');
 			subtitle = isToday(s) ? 'Today' : '';
-		} else if (v.type === 'timeGridWeek') {
+		} else if (v.type === 'timeGridWeek' || v.type === ROLLING) {
 			const e = addDays(v.currentEnd, -1);
 			const from = isSameMonth(s, e) ? 'd' : isSameYear(s, e) ? 'd MMMM' : 'd MMMM yyyy';
 			title = `${format(s, from)} – ${format(e, 'd MMMM yyyy')}`;
-			subtitle = `Week ${getISOWeek(addDays(s, 3))}`;
+			subtitle =
+				v.type === ROLLING
+					? isSameDay(s, yesterday())
+						? 'Yesterday and the next 3 days'
+						: ''
+					: `Week ${getISOWeek(addDays(s, 3))}`;
 		} else {
 			subtitle = '';
 			monthTitle();
@@ -234,6 +278,44 @@
 		hovered = t;
 	}
 
+	/** Empty time under the mouse shows where a new event would start: a dashed hour snapped to a
+	 *  quarter, drawn over the grid (`pointer-events: none`, so FC still gets the drag-select). */
+	let wrap: HTMLElement;
+	let ghost: { left: number; top: number; width: number; height: number; label: string } | null =
+		$state(null);
+	function onGhost(ev: Event) {
+		const e = ev as PointerEvent;
+		if (
+			e.type !== 'pointermove' ||
+			e.pointerType !== 'mouse' ||
+			e.buttons ||
+			!cal?.view.type.startsWith('timeGrid')
+		)
+			return void (ghost = null);
+		let lane: HTMLElement | null = null;
+		for (const n of document.elementsFromPoint(e.clientX, e.clientY)) {
+			if (n.closest('[role=button], [data-task-id]')) return void (ghost = null); // an entry
+			const d = n.closest<HTMLElement>('[data-date]');
+			// the day's lane spans all 24 hours (the all-day cells and headers are short)
+			if (d && d.getBoundingClientRect().height > 600) {
+				lane = d;
+				break;
+			}
+		}
+		if (!lane) return void (ghost = null);
+		const r = lane.getBoundingClientRect();
+		const hour = r.height / 24;
+		const box = wrap.getBoundingClientRect();
+		const quarter = Math.min(95, Math.max(0, Math.floor(((e.clientY - r.top) / hour) * 4)));
+		ghost = {
+			left: r.left - box.left + 4,
+			top: r.top - box.top + (quarter * hour) / 4 + 1,
+			height: hour - 3,
+			width: r.width - 12,
+			label: `${String(Math.floor(quarter / 4)).padStart(2, '0')}:${String((quarter % 4) * 15).padStart(2, '0')}`
+		};
+	}
+
 	/** The view the entries of tasks are made for. FC fetches for a new view while `cal.view` is
 	 *  still the old one (and not at all if it has the range already), so `datesSet` keeps this
 	 *  and refetches. */
@@ -358,7 +440,9 @@
 
 	function setup(firstDay: number | undefined) {
 		cal = new Calendar(el, {
-			...(lastDate && { initialDate: lastDate }),
+			...(lastDate
+				? { initialDate: lastDate }
+				: savedView() === ROLLING && { initialDate: yesterday() }),
 			plugins: [dayGrid, timeGrid, multiMonth, interaction, forma],
 			initialView: savedView(),
 			headerToolbar: false,
@@ -368,17 +452,21 @@
 			backgroundEventClass: entryClass,
 			allDayText: 'all day',
 			dayHeaderAlign: 'start',
-			dayLaneClass: ({ isToday: today }) => today && 'cal-today',
-			dayCellClass: ({ isToday: today }) => today && 'cal-today',
-			slotMinHeight: 26, // 52px per hour, as in the design
+			dayLaneClass: dayClass,
+			dayCellClass: dayClass,
+			nowIndicatorLineClass: 'cal-now',
+			nowIndicatorDotClass: 'cal-now-dot',
+			slotMinHeight: 28, // 56px per hour, as in the design (with the labels' line height cut)
+			slotHeaderClass: 'cal-slot',
 			dayHeaderContent: ({ date, isToday: today, view: v, text }) =>
 				v.type.startsWith('timeGrid')
 					? {
-							html: `<span class="dh"><span class="dh-wd">${format(date, 'EEE')}</span><span class="dh-n${today ? ' dh-today' : ''}">${format(date, 'd')}</span></span>`
+							html: `<span class="dh"><span class="dh-wd">${format(date, 'EEE')}</span><span class="dh-n${today ? ' dh-today' : ''}">${format(date, 'd')}</span>${dayTag(date, v.type)}</span>`
 						}
 					: { html: `<span class="dh-m">${text}</span>` },
 			views: {
 				timeGrid: { dayMaxEventRows: 2 },
+				[ROLLING]: { type: 'timeGrid', duration: { days: 5 }, dateIncrement: { days: 1 } },
 				// stacked months, scrolled vertically (see monthScroll)
 				month: {
 					type: 'multiMonth',
@@ -514,6 +602,8 @@
 					cal?.getEventSourceById('local')?.refetch();
 				}
 				el.classList.toggle('cal-month', view.type === 'month');
+				ui.calRange =
+					view.type === 'month' ? null : { start: view.currentStart, end: view.currentEnd };
 				setTitle();
 				requestAnimationFrame(setTitle);
 			}
@@ -522,13 +612,15 @@
 		el.addEventListener('scroll', onMonthScroll, true);
 		el.addEventListener('pointermove', onTaskHover);
 		el.addEventListener('pointerleave', onTaskHover);
+		el.addEventListener('pointermove', onGhost);
+		el.addEventListener('pointerleave', onGhost);
+		el.addEventListener('pointerdown', onGhost);
+		el.addEventListener('scroll', onGhost, true);
 		for (const t of ['pointerdown', 'mousedown', 'click'])
 			window.addEventListener(t, onCapture, true);
 		const keys = bindKeys({
-			t: () => cal!.today(),
-			d: () => cal!.changeView('timeGridDay'),
-			w: () => cal!.changeView('timeGridWeek'),
-			m: () => cal!.changeView('month'),
+			t: goToday,
+			...Object.fromEntries(views.map((v) => [v.key, () => showView(v.type)])),
 			j: () => cal!.next(),
 			k: () => cal!.prev()
 		});
@@ -537,6 +629,10 @@
 			el.removeEventListener('scroll', onMonthScroll, true);
 			el.removeEventListener('pointermove', onTaskHover);
 			el.removeEventListener('pointerleave', onTaskHover);
+			el.removeEventListener('pointermove', onGhost);
+			el.removeEventListener('pointerleave', onGhost);
+			el.removeEventListener('pointerdown', onGhost);
+			el.removeEventListener('scroll', onGhost, true);
 			for (const t of ['pointerdown', 'mousedown', 'click'])
 				window.removeEventListener(t, onCapture, true);
 			lastDate = cal?.getDate();
@@ -586,7 +682,12 @@
 </script>
 
 <div class="flex h-full min-h-0 flex-col">
-	<header class="flex min-h-15 flex-wrap items-center gap-3 border-b px-4 py-2.5">
+	<header
+		class="relative z-3 flex min-h-15 flex-wrap items-center gap-x-1.5 gap-y-2 border-b py-2.5 pr-4 pl-3"
+	>
+		<Switcher />
+		{#if !ui.focus}<span aria-hidden="true" class="mx-2.5 h-6 w-px bg-border"></span>{/if}
+		<!-- the navigation sits with the date it moves -->
 		<div class="flex items-center gap-0.5">
 			<Button
 				size="icon-sm"
@@ -594,6 +695,9 @@
 				aria-label="Previous"
 				title="Previous (k)"
 				onclick={() => cal?.prev()}><ChevronLeft /></Button
+			>
+			<Button variant="ghost" size="sm" class="px-2.5" title="Today (t)" onclick={goToday}
+				>Today</Button
 			>
 			<Button
 				size="icon-sm"
@@ -603,48 +707,48 @@
 				onclick={() => cal?.next()}><ChevronRight /></Button
 			>
 		</div>
-		<h1 class="text-[17px] font-semibold tracking-tight">{title}</h1>
-		{#if subtitle}<span class="text-[13px] text-muted-foreground">{subtitle}</span>{/if}
+		<h1 class="ml-1.5 text-[17px] font-semibold tracking-tight">{title}</h1>
+		{#if subtitle}<span class="ml-1 text-[13px] text-muted-foreground">{subtitle}</span>{/if}
 		<div class="grow"></div>
-		<Button variant="outline" size="sm" title="Today (t)" onclick={() => cal?.today()}>Today</Button
-		>
 		<div role="group" aria-label="View" class="flex rounded-[9px] bg-muted p-[3px]">
 			{#each views as v (v.type)}
 				<button
 					aria-pressed={view === v.type}
-					title="{v.label} ({v.label[0].toLowerCase()})"
-					class="h-7 rounded-md px-3 text-[13px] text-muted-foreground aria-pressed:bg-background aria-pressed:font-medium aria-pressed:text-foreground aria-pressed:shadow-xs"
-					onclick={() => cal?.changeView(v.type)}>{v.label}</button
+					title="{v.label} ({v.key})"
+					class="h-7 rounded-md px-3 text-[13px] whitespace-nowrap text-muted-foreground transition-colors aria-pressed:bg-background aria-pressed:font-medium aria-pressed:text-foreground aria-pressed:shadow-xs"
+					onclick={() => showView(v.type)}>{v.label}</button
 				>
 			{/each}
 		</div>
-		{#if featureOn('tasks') || service('openDailyNote')}
-			<DropdownMenu.Root>
-				<DropdownMenu.Trigger
-					class="grid size-8 place-items-center rounded-md text-muted-foreground outline-hidden hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
-					title="View options"
-					aria-label="View options"><Ellipsis class="size-4" /></DropdownMenu.Trigger
+		<DropdownMenu.Root>
+			<DropdownMenu.Trigger
+				class="grid size-8.5 place-items-center rounded-lg text-muted-foreground outline-hidden hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+				title="More: search, tasks, daily note"
+				aria-label="More"><Ellipsis class="size-4" /></DropdownMenu.Trigger
+			>
+			<DropdownMenu.Content align="end" class="w-56">
+				<DropdownMenu.Item onSelect={() => (ui.palette = true)}
+					><Search />Search<DropdownMenu.Shortcut>Ctrl K</DropdownMenu.Shortcut></DropdownMenu.Item
 				>
-				<DropdownMenu.Content align="end" class="w-56">
-					{#if featureOn('tasks')}
-						<DropdownMenu.CheckboxItem checked={showTasks} onCheckedChange={toggleTasks}
-							>Tasks in the calendar</DropdownMenu.CheckboxItem
-						>
-					{/if}
-					{#if service('openDailyNote')}
-						{#if featureOn('tasks')}<DropdownMenu.Separator />{/if}
-						<DropdownMenu.Item onSelect={() => cal && service('openDailyNote')?.(cal.getDate())}
-							><FileText />Daily note of this day</DropdownMenu.Item
-						>
-					{/if}
-				</DropdownMenu.Content>
-			</DropdownMenu.Root>
-		{/if}
+				{#if featureOn('tasks')}
+					<DropdownMenu.Separator />
+					<DropdownMenu.CheckboxItem checked={showTasks} onCheckedChange={toggleTasks}
+						>Tasks in the calendar</DropdownMenu.CheckboxItem
+					>
+				{/if}
+				{#if service('openDailyNote')}
+					<DropdownMenu.Separator />
+					<DropdownMenu.Item onSelect={() => cal && service('openDailyNote')?.(cal.getDate())}
+						><FileText />Daily note of this day</DropdownMenu.Item
+					>
+				{/if}
+			</DropdownMenu.Content>
+		</DropdownMenu.Root>
 		{#if aside && slot('calendarAside').length && !ui.focus}
 			<Button
 				size="icon-sm"
 				variant="ghost"
-				class="-ml-2 text-muted-foreground aria-pressed:text-foreground"
+				class="size-8.5 rounded-lg text-muted-foreground aria-pressed:bg-muted aria-pressed:text-foreground"
 				aria-pressed={ui.calPane}
 				aria-label="Tasks pane"
 				title={ui.calPane ? 'Hide the tasks pane' : 'Show the tasks pane'}
@@ -654,7 +758,21 @@
 	</header>
 	{#each sources as x (x.kind)}{#if x.banner}<x.banner />{/if}{/each}
 	<div class="flex min-h-0 flex-1">
-		<div bind:this={el} class="cal min-h-0 min-w-0 flex-1"></div>
+		<div bind:this={wrap} class="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+			<div bind:this={el} class="cal h-full"></div>
+			{#if ghost}
+				<div
+					aria-hidden="true"
+					class="pointer-events-none absolute z-10 flex items-start gap-1.5 rounded-lg border border-dashed border-line2 px-2.5 py-1.5 text-[11.5px] text-muted-foreground tabular-nums"
+					style:left="{ghost.left}px"
+					style:top="{ghost.top}px"
+					style:width="{ghost.width}px"
+					style:height="{ghost.height}px"
+				>
+					<Plus class="mt-px size-3.25" />{ghost.label}
+				</div>
+			{/if}
+		</div>
 		{@render aside?.()}
 	</div>
 </div>

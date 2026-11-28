@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PageBar from '#lib/components/app/PageBar.svelte';
 	import * as Chart from '#lib/components/ui/chart/index.ts';
 	import { BarChart } from 'layerchart';
 	import { scaleBand } from 'd3-scale';
@@ -46,53 +47,58 @@
 	} satisfies Chart.ChartConfig;
 </script>
 
-<div class="mx-auto flex h-full w-full max-w-4xl flex-col gap-8 overflow-y-auto p-6">
-	<div class="grid grid-cols-3 gap-4">
-		{#each totals as [label, m] (label)}
-			<div class="rounded-lg border p-4">
-				<div class="text-xs text-muted-foreground">{label}</div>
-				<div class="text-2xl font-semibold tabular-nums">{hours(m)}</div>
-			</div>
-		{/each}
-	</div>
-
-	<section>
-		<h2 class="mb-2 text-xs font-medium text-muted-foreground uppercase">
-			Focus minutes · last 30 days
-		</h2>
-		<Chart.Container {config} class="h-56 w-full">
-			<BarChart
-				data={perDay}
-				xScale={scaleBand().padding(0.25)}
-				x="day"
-				axis="x"
-				series={[{ key: 'minutes', label: 'Minutes', color: config.minutes.color }]}
-			>
-				{#snippet tooltip()}<Chart.Tooltip />{/snippet}
-			</BarChart>
-		</Chart.Container>
-	</section>
-
-	<div class="grid grid-cols-2 gap-8">
-		{#each [['By project', projects], ['By task', tasks]] as const as [title, rows] (title)}
-			<section>
-				<h2 class="mb-2 text-xs font-medium text-muted-foreground uppercase">{title}</h2>
-				{#each rows as r (r.name)}
-					<div class="mb-1.5 text-sm">
-						<div class="flex justify-between">
-							<span class="truncate">{r.name}</span><span class="text-muted-foreground tabular-nums"
-								>{hours(r.minutes)}</span
-							>
-						</div>
-						<div class="h-1 rounded bg-muted">
-							<div
-								class="h-1 rounded bg-foreground/60"
-								style="width:{(r.minutes / rows[0].minutes) * 100}%"
-							></div>
-						</div>
+<div class="flex h-full min-h-0 flex-col">
+	<PageBar />
+	<div class="min-h-0 flex-1 overflow-y-auto">
+		<div class="mx-auto flex w-full max-w-4xl flex-col gap-8 p-6">
+			<div class="grid grid-cols-3 gap-4">
+				{#each totals as [label, m] (label)}
+					<div class="rounded-lg border p-4">
+						<div class="text-xs text-muted-foreground">{label}</div>
+						<div class="text-2xl font-semibold tabular-nums">{hours(m)}</div>
 					</div>
-				{:else}<p class="text-sm text-muted-foreground">No sessions yet.</p>{/each}
+				{/each}
+			</div>
+
+			<section>
+				<h2 class="mb-2 text-xs font-medium text-muted-foreground uppercase">
+					Focus minutes · last 30 days
+				</h2>
+				<Chart.Container {config} class="h-56 w-full">
+					<BarChart
+						data={perDay}
+						xScale={scaleBand().padding(0.25)}
+						x="day"
+						axis="x"
+						series={[{ key: 'minutes', label: 'Minutes', color: config.minutes.color }]}
+					>
+						{#snippet tooltip()}<Chart.Tooltip />{/snippet}
+					</BarChart>
+				</Chart.Container>
 			</section>
-		{/each}
+
+			<div class="grid grid-cols-2 gap-8">
+				{#each [['By project', projects], ['By task', tasks]] as const as [title, rows] (title)}
+					<section>
+						<h2 class="mb-2 text-xs font-medium text-muted-foreground uppercase">{title}</h2>
+						{#each rows as r (r.name)}
+							<div class="mb-1.5 text-sm">
+								<div class="flex justify-between">
+									<span class="truncate">{r.name}</span><span
+										class="text-muted-foreground tabular-nums">{hours(r.minutes)}</span
+									>
+								</div>
+								<div class="h-1 rounded bg-muted">
+									<div
+										class="h-1 rounded bg-foreground/60"
+										style="width:{(r.minutes / rows[0].minutes) * 100}%"
+									></div>
+								</div>
+							</div>
+						{:else}<p class="text-sm text-muted-foreground">No sessions yet.</p>{/each}
+					</section>
+				{/each}
+			</div>
+		</div>
 	</div>
 </div>

@@ -3,6 +3,7 @@
 	import FolderTree from '#modules/notes/FolderTree.svelte';
 	import NewNoteMenu from '#modules/notes/NewNoteMenu.svelte';
 	import ProjectIcon from '#lib/components/app/ProjectIcon.svelte';
+	import Switcher from '#lib/components/app/Switcher.svelte';
 	import { db } from '#lib/data.svelte.ts';
 	import { dnd, droppable } from '#lib/dnd.svelte.ts';
 	import { openDailyNote } from '#modules/notes/notes.ts';
@@ -62,49 +63,54 @@
 
 <div class="flex h-full min-h-0">
 	{#if !ui.focus}
-		<aside class="w-64 shrink-0 overflow-y-auto border-r p-2">
-			<div class="flex items-center gap-1 px-1 pb-1">
-				<span class="flex-1 text-sm font-semibold">Notes</span>
+		<aside class="flex w-75 shrink-0 flex-col border-r bg-panel">
+			<!-- the switcher sits on top of the tree -->
+			<div class="relative z-3 flex h-15 shrink-0 items-center gap-0.5 border-b pr-2.5 pl-3">
+				<Switcher />
+				<span class="grow"></span>
 				<button
-					class="grid size-5 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+					class="grid size-8.5 place-items-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
 					title="Today's note"
-					onclick={() => openDailyNote()}><CalendarDays class="size-3.5" /></button
+					aria-label="Today's note"
+					onclick={() => openDailyNote()}><CalendarDays class="size-4" /></button
 				>
-				<NewNoteMenu projectId={ui.project} />
+				<NewNoteMenu projectId={ui.project} class="size-8.5 rounded-lg [&_svg]:size-4" />
 			</div>
-			{#if !ui.project}{@render section('section:unfiled', 'Unfiled', null)}{/if}
-			{#each projects as p (p.id)}
-				{@render section(`section:${p.id}`, p.name, p.id)}
-			{/each}
-			{#if daily.length && !ui.project}
-				{@const open = !tree.collapsed['section:daily']}
-				<div class={cn(root, 'mt-1')}>
-					<button
-						class="flex min-w-0 flex-1 items-center gap-1 pl-1"
-						onclick={() => toggle('section:daily')}
-					>
-						<ChevronRight
-							class="size-3.5 shrink-0 transition-transform {open ? 'rotate-90' : ''}"
-						/>
-						Daily
-					</button>
-				</div>
-				{#if open}
-					<div class="relative">
-						<span class="pointer-events-none absolute inset-y-0 left-[calc(0.25rem+7px)] border-l"
-						></span>
-						{#each daily as n (n.id)}
-							<a
-								href={`/notes/${n.id}`}
-								class="flex h-7 items-center gap-1.5 rounded-md pl-[2.4rem] text-sm hover:bg-muted/60 {page
-									.params.id === n.id
-									? 'bg-muted font-medium'
-									: ''}"><CalendarDays class="size-3.5 text-muted-foreground" />{n.daily}</a
-							>
-						{/each}
+			<div class="min-h-0 flex-1 overflow-y-auto px-2 pt-2.5 pb-4">
+				{#if !ui.project}{@render section('section:unfiled', 'Unfiled', null)}{/if}
+				{#each projects as p (p.id)}
+					{@render section(`section:${p.id}`, p.name, p.id)}
+				{/each}
+				{#if daily.length && !ui.project}
+					{@const open = !tree.collapsed['section:daily']}
+					<div class={cn(root, 'mt-1')}>
+						<button
+							class="flex min-w-0 flex-1 items-center gap-1 pl-1"
+							onclick={() => toggle('section:daily')}
+						>
+							<ChevronRight
+								class="size-3.5 shrink-0 transition-transform {open ? 'rotate-90' : ''}"
+							/>
+							Daily
+						</button>
 					</div>
+					{#if open}
+						<div class="relative">
+							<span class="pointer-events-none absolute inset-y-0 left-[calc(0.25rem+7px)] border-l"
+							></span>
+							{#each daily as n (n.id)}
+								<a
+									href={`/notes/${n.id}`}
+									class="flex h-7 items-center gap-1.5 rounded-md pl-[2.4rem] text-sm hover:bg-muted/60 {page
+										.params.id === n.id
+										? 'bg-muted font-medium'
+										: ''}"><CalendarDays class="size-3.5 text-muted-foreground" />{n.daily}</a
+								>
+							{/each}
+						</div>
+					{/if}
 				{/if}
-			{/if}
+			</div>
 		</aside>
 	{/if}
 	<div class="min-w-0 flex-1">{@render children()}</div>

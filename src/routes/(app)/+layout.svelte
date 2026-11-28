@@ -1,8 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import * as Sidebar from '#lib/components/ui/sidebar/index.ts';
-	import AppSidebar from '#lib/components/app/AppSidebar.svelte';
+	import AllApps from '#lib/components/app/AllApps.svelte';
 	import CommandPalette from '#lib/components/app/CommandPalette.svelte';
 	import ShortcutHelp from '#lib/components/app/ShortcutHelp.svelte';
 	import ChoiceDialog from '#lib/components/app/ChoiceDialog.svelte';
@@ -14,7 +13,6 @@
 	import { startReminders } from '#lib/reminders.svelte.ts';
 	import { bindKeys } from '#lib/shortcuts.ts';
 	import { openSettings, toggleFocus, ui } from '#lib/ui.svelte.ts';
-	import SettingsPanel from '#lib/components/settings/SettingsPanel.svelte';
 	import { Button } from '#lib/components/ui/button/index.ts';
 	import X from '@lucide/svelte/icons/x';
 	import { untrack } from 'svelte';
@@ -49,7 +47,7 @@
 				'$mod+Shift+z': redo,
 				'$mod+y': redo,
 				'g s': () => goto('/stats'),
-				'g ,': () => (ui.settings ? (ui.settings = null) : openSettings()),
+				'g ,': () => (page.url.pathname === '/settings' ? history.back() : openSettings()),
 				n: () => (ui.palette = true),
 				f: () => toggleFocus(),
 				'Shift+?': () => (ui.help = true)
@@ -78,28 +76,24 @@
 {#await loading}
 	<div class="grid h-svh place-items-center text-sm text-muted-foreground">Loading…</div>
 {:then}
-	<Sidebar.Provider>
-		{#if !ui.focus}
-			<AppSidebar />
-		{:else}
-			<!-- the way out without a keyboard (iPad): the sidebar with its button is hidden -->
-			<Button
-				size="icon-sm"
-				variant="ghost"
-				class="fixed top-1 right-1 z-40 text-muted-foreground/40 hover:text-foreground"
-				title="Leave focus mode (f)"
-				onclick={() => toggleFocus(false)}><X /></Button
-			>
-		{/if}
-		<main class="flex h-svh min-w-0 flex-1 flex-col">
-			{@render children()}
-		</main>
-	</Sidebar.Provider>
+	{#if ui.focus}
+		<!-- the way out without a keyboard (iPad): the switcher is hidden -->
+		<Button
+			size="icon-sm"
+			variant="ghost"
+			class="fixed top-1 right-1 z-40 text-muted-foreground/40 hover:text-foreground"
+			title="Leave focus mode (f)"
+			onclick={() => toggleFocus(false)}><X /></Button
+		>
+	{/if}
+	<main class="flex h-svh w-full min-w-0 flex-col">
+		{@render children()}
+	</main>
 	<CommandPalette />
 	<ShortcutHelp bind:open={ui.help} />
 	<ChoiceDialog />
 	<DragGhost />
-	<SettingsPanel />
+	<AllApps />
 	{#each slot('panels') as Panel (Panel)}<Panel />{/each}
 	{#each active().filter((m) => m.start) as m (m.id)}<Start run={m.start!} />{/each}
 {:catch e}

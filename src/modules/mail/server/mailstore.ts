@@ -429,8 +429,13 @@ export function threads(o: ThreadQuery, accounts: string[]): MailThreadRow[] {
 export function unreadInbox(accounts: string[], off: string[] = []) {
 	if (!accounts.length) return [];
 	return mdb
-		.query<{ thread: string; account: string; senders: string }, Record<string, string>>(
-			`SELECT thread, min(account) AS account, group_concat(DISTINCT from_addr) AS senders FROM msg
+		.query<
+			{ thread: string; account: string; senders: string; tab: string | null },
+			Record<string, string>
+		>(
+			`SELECT thread, min(account) AS account, group_concat(DISTINCT from_addr) AS senders,
+				(SELECT bucket FROM triage t WHERE t.thread = msg.thread ORDER BY date DESC LIMIT 1) AS tab
+			FROM msg
 			WHERE account IN (${accounts.map((_, i) => `$a${i}`).join(',')})
 				AND thread NOT IN (SELECT value FROM json_each($off))
 			GROUP BY thread HAVING max(folder = 'inbox' AND seen = 0) = 1`

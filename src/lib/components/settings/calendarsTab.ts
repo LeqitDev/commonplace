@@ -10,6 +10,7 @@ export const calendarsTab: SettingsTab = {
 	label: 'Calendars',
 	icon: CalendarIcon,
 	component: Calendars,
+	description: 'Two-way sync of your own events and tasks, and calendars you subscribe to.',
 	order: 20,
 	warn: () =>
 		(!!dav.error || db.feeds.all.some((f) => f.enabled !== false && f.error)) &&

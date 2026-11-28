@@ -1,13 +1,12 @@
 <script lang="ts">
 	// Settings › Flashcards: the Typst set-up every card is compiled with.
 	import { saveSettings, settings } from '#lib/data.svelte.ts';
-	import { area, h2, tabPanel } from '#lib/components/settings/styles.ts';
+	import { area, tabPanel } from '#lib/components/settings/styles.ts';
 
 	const s = $derived(settings());
 </script>
 
-<div role="tabpanel" aria-labelledby="h-cards" class="{tabPanel} gap-5">
-	<h2 id="h-cards" class="{h2} pr-9">Flashcards</h2>
+<div class="{tabPanel} gap-5">
 	<div class="flex flex-col gap-2">
 		<div>
 			<label for="t-card" class="block font-medium">Flashcard template</label>

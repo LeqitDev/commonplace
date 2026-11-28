@@ -8,12 +8,11 @@ import Settings from './settings/Mail.svelte';
 import MailIcon from '@lucide/svelte/icons/mail';
 import { mailSource } from './calendar.ts';
 import ItemMail from './ItemMail.svelte';
-import MailNav from './MailNav.svelte';
 import ProjectSenders from './ProjectSenders.svelte';
 
 export default {
 	id: 'mail',
-	nav: [{ href: '/mail', label: 'Mail', icon: MailIcon, key: 'g m', order: 30, extra: MailNav }],
+	nav: [{ href: '/mail', label: 'Mail', icon: MailIcon, key: 'g m', order: 30 }],
 	commands: [
 		{ label: 'Go to Mail', run: () => goto('/mail') },
 		{ label: 'Sync mail', run: () => syncMail() }
@@ -32,6 +31,7 @@ export default {
 			label: 'Mail',
 			icon: MailIcon,
 			component: Settings,
+			description: 'Accounts are checked every 5 minutes and when the tab gets focus.',
 			order: 30,
 			warn: () =>
 				db.mail_accounts.all.some((a) => a.enabled !== false && a.error) &&

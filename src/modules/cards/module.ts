@@ -17,12 +17,28 @@ function due() {
 
 export default {
 	id: 'cards',
-	more: [{ href: '/review', label: 'Review', icon: Layers, title: 'Review (g r)', badge: due }],
+	more: [
+		{
+			href: '/review',
+			label: 'Review',
+			icon: Layers,
+			title: 'Review (g r)',
+			key: 'g r',
+			badge: due
+		}
+	],
 	commands: [{ label: 'Go to Review', run: () => goto('/review') }],
 	keys: { 'g r': () => goto('/review') },
 	shortcuts: [['g r', 'Review flashcards']],
 	noteTypes: [{ type: 'deck', label: 'Flashcard deck', icon: Layers, editor: DeckNote }],
 	settingsTabs: [
-		{ id: 'cards', label: 'Flashcards', icon: Layers, component: CardTemplate, order: 60 }
+		{
+			id: 'cards',
+			label: 'Flashcards',
+			icon: Layers,
+			component: CardTemplate,
+			order: 60,
+			description: 'Cards are written in Typst markup.'
+		}
 	]
 } satisfies ClientModule;

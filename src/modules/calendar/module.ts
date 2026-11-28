@@ -18,7 +18,7 @@ export default {
 	shortcuts: [
 		['g c', 'Calendar'],
 		['t', 'Calendar: today'],
-		['d · w · m', 'Calendar: day · week · month'],
+		['d · r · w · m', 'Calendar: day · 5 days · week · month'],
 		['j · k', 'Calendar: next · previous']
 	],
 	panels: [EventEditor],

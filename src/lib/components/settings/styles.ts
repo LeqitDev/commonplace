@@ -1,12 +1,12 @@
-// Shared classes and helpers of the settings panel's tabs.
+// Shared classes and helpers of the settings page's sections.
 import { format } from 'date-fns';
 
 export const input =
 	'h-8.5 min-w-0 rounded-lg border border-line2 bg-transparent px-2.5 outline-none focus-visible:border-foreground';
 export const card = 'flex flex-col rounded-xl border';
-export const tabPanel = 'flex flex-col gap-4 px-6 pt-5.5 pb-6';
-export const h2 = 'm-0 text-[17px] font-semibold tracking-[-0.01em]';
-export const h3 = 'm-0 text-[13px] font-semibold';
+export const tabPanel = 'flex flex-col gap-4';
+/** A section heading (CalDAV, Features). */
+export const h3 = 'm-0 text-sm font-semibold';
 /** Secondary button in a card (Sync now, Retry). */
 export const soft = 'h-7.5 rounded-md bg-muted px-2.5 font-medium disabled:opacity-50';
 /** Text button for Remove and the like. */

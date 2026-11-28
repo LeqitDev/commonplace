@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import * as Command from '#lib/components/ui/command/index.ts';
-	import { api, db, featureOn } from '#lib/data.svelte.ts';
+	import { api, db, featureOn, redo, undo } from '#lib/data.svelte.ts';
 	import { hrefFor, openSettings, toggleFocus, ui } from '#lib/ui.svelte.ts';
 	import { merged, slot } from '#lib/slots.svelte.ts';
 	import { feedVisible } from '#lib/tasks.ts';
@@ -45,10 +45,14 @@
 	);
 
 	const CORE_COMMANDS = [
+		{ label: 'All apps', run: () => (ui.apps = true) },
 		{ label: 'Go to Stats', run: () => goto('/stats') },
 		{ label: 'Open Settings', run: () => openSettings() },
 		{ label: 'Toggle focus mode', run: () => toggleFocus() },
-		{ label: 'Toggle dark mode', run: toggleMode }
+		{ label: 'Toggle dark mode', run: toggleMode },
+		{ label: 'Undo', run: undo },
+		{ label: 'Redo', run: redo },
+		{ label: 'Keyboard shortcuts', run: () => (ui.help = true) }
 	];
 	const commands = $derived([...slot('commands'), ...CORE_COMMANDS]);
 	const shownCommands = $derived(

@@ -6,6 +6,7 @@
 	import { Button } from '#lib/components/ui/button/index.ts';
 	import MarkdownEditor from '#lib/components/editor/MarkdownEditor.svelte';
 	import MetaFields from '#lib/components/app/MetaFields.svelte';
+	import ProjectIcon from '#lib/components/app/ProjectIcon.svelte';
 	import { api, db, fetchDoc, update } from '#lib/data.svelte.ts';
 	import { noteType, slot } from '#lib/slots.svelte.ts';
 	import { removeNote } from '#modules/notes/tree.svelte.ts';
@@ -23,6 +24,7 @@
 	let mdEditor: { insertLink(text: string, href: string): void } | undefined = $state();
 	let backlinks: SearchHit[] = $state([]);
 	const note = $derived(loaded ? db.notes.items[loaded] : undefined);
+	const project = $derived(note?.projectId ? db.projects.items[note.projectId] : undefined);
 	let saver: ReturnType<typeof autosaver> | undefined = $state.raw();
 	const kind = $derived(noteType(note?.type));
 	/** Types a markdown note can become (canvas), and markdown again. */
@@ -82,9 +84,22 @@
 
 {#if note}
 	<div class="flex h-full flex-col">
-		<div class="flex items-center gap-2 border-b px-4 py-2">
+		<div
+			class="flex min-h-15 flex-wrap items-center gap-x-2 gap-y-1.5 border-b py-2.5 pr-4 pl-6 text-[13px]"
+		>
+			<a
+				href={project ? `/projects/${project.id}` : '/notes'}
+				class="flex shrink-0 items-center gap-1.5 text-muted-foreground hover:text-foreground"
+				>{#if project}<ProjectIcon
+						icon={project.icon}
+						color={project.color}
+						class="size-3.5"
+					/>{project.name}{:else}Unfiled{/if}</a
+			>
+			<span aria-hidden="true" class="text-line2">/</span>
 			<input
-				class="min-w-0 flex-1 bg-transparent text-lg font-semibold outline-none"
+				aria-label="Title"
+				class="min-w-0 flex-1 bg-transparent text-[15px] font-semibold outline-none"
 				value={note.title}
 				onchange={(e) => update('notes', note.id, { title: e.currentTarget.value })}
 			/>

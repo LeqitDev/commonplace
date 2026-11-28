@@ -16,7 +16,7 @@
 	import X from '@lucide/svelte/icons/x';
 	import Field from './Field.svelte';
 	import Row from './Row.svelte';
-	import { addRow, card, h2, h3, input, quiet, soft, tabPanel, when } from './styles.ts';
+	import { addRow, card, h3, input, quiet, soft, tabPanel, when } from './styles.ts';
 
 	const SHOW = { all: 'Only in “All projects”', always: 'Always', projects: 'Chosen projects' };
 	const feeds = $derived(db.feeds.all);
@@ -49,9 +49,7 @@
 		set(f.id, { projectIds: ids.length ? ids : null } as never);
 </script>
 
-<div role="tabpanel" aria-labelledby="h-cal" class="{tabPanel} gap-6">
-	<h2 id="h-cal" class="{h2} pr-9">Calendars</h2>
-
+<div class="{tabPanel} gap-6">
 	<section class="flex flex-col gap-2">
 		<div class="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
 			<h3 class={h3}>CalDAV</h3>
@@ -276,6 +274,22 @@
 										onCheckedChange={(v) => set(f.id, { keepPast: v || null } as never)}
 									/>
 									Events stay in the calendar after they drop out of the sync window (90 days back).
+								</div>
+							</Field>
+							<Field label="Copy to CalDAV" wide>
+								<div class="flex min-h-8.5 items-center gap-2.5 text-muted-foreground">
+									<Switch
+										aria-label="Copy {f.name} to CalDAV"
+										checked={!!f.reexport}
+										disabled={!dav.configured && !f.reexport}
+										onCheckedChange={(v) => set(f.id, { reexport: v || null } as never)}
+									/>
+									{#if dav.configured}
+										Its events also go into your CalDAV calendar, so other calendar apps show them.
+										Changes made there are overwritten.
+									{:else}
+										No CalDAV server set up.
+									{/if}
 								</div>
 							</Field>
 						</div>

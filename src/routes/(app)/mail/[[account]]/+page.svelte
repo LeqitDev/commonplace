@@ -23,17 +23,20 @@
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import type { MailThreadRow } from '#lib/types.ts';
 	import { device, triage } from '#modules/mail/triage/triage.svelte.ts';
-	import { TABS, isTab, type Tab } from '#modules/mail/triage/triage.ts';
+	import { isTab, type Tab } from '#modules/mail/triage/triage.ts';
 	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.ts';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import Check from '@lucide/svelte/icons/check';
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
+	import Search from '@lucide/svelte/icons/search';
+	import Switcher from '#lib/components/app/Switcher.svelte';
+	import AccountMenu from '#modules/mail/components/AccountMenu.svelte';
+	import TabPills from '#modules/mail/components/TabPills.svelte';
 
 	const PAGE = 50;
 	const account = $derived(page.params.account ?? null);
 	const view = $derived((page.url.searchParams.get('view') ?? 'inbox') as MailView);
 	const open = $derived(page.url.searchParams.get('m'));
-	const acc = $derived(account ? db.mail_accounts.items[account] : null);
 	const syncing = $derived(
 		account ? !!mail.syncing[account] : accounts().some((a) => mail.syncing[a.id])
 	);
@@ -179,7 +182,11 @@
 		const s = q.toString();
 		return `/mail${account ? `/${account}` : ''}${s ? `?${s}` : ''}`;
 	};
-	const title = $derived(acc ? acc.name : 'All inboxes');
+	/** The same view of another account (null = all inboxes). */
+	const accountHref = (a: string | null) => {
+		const q = view !== 'inbox' ? `?view=${view}` : '';
+		return `/mail${a ? `/${a}` : ''}${q}`;
+	};
 	const toTriage = $derived(unread(account));
 	const noAccounts = $derived(!db.mail_accounts.all.length);
 	const viewLabel = $derived(VIEWS.find((v) => v.id === view)?.label ?? 'Inbox');
@@ -190,70 +197,93 @@
 	const triaging = $derived(showTabs && device.on && triage.running);
 </script>
 
+{#snippet folderMenu(big: boolean)}
+	<DropdownMenu.Root>
+		<DropdownMenu.Trigger
+			class="flex shrink-0 items-center gap-1 rounded-md outline-hidden hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 {big
+				? '-ml-1.5 h-8.5 gap-1.5 px-1.5'
+				: 'h-6.5 px-1.5'}"
+			title="Folder"
+		>
+			{#if big}
+				<h1 class="m-0 text-[17px] font-semibold tracking-tight">{viewLabel}</h1>
+				<ChevronDown class="size-3.5 shrink-0 text-muted-foreground" />
+			{:else}
+				{viewLabel}<ChevronDown class="size-3 shrink-0" />
+			{/if}
+		</DropdownMenu.Trigger>
+		<DropdownMenu.Content align="start" class="w-52">
+			{#each VIEWS as v (v.id)}
+				<DropdownMenu.Item onSelect={() => goto(href({ view: v.id, m: null }))}>
+					<span class="flex-1">{v.label}</span>
+					{#if view === v.id}<Check class="size-3.5" />{/if}
+				</DropdownMenu.Item>
+			{/each}
+		</DropdownMenu.Content>
+	</DropdownMenu.Root>
+{/snippet}
+
+{#snippet status()}
+	{#if showTabs && device.on && triage.error && !triage.running}
+		<Button
+			size="icon-xs"
+			variant="ghost"
+			class="text-muted-foreground"
+			title="Triage stopped: {triage.error}"
+			aria-label="Triage stopped"
+			onclick={() => openSettings('mail')}><TriangleAlert /></Button
+		>
+	{/if}
+	<Button
+		size="icon-xs"
+		variant="ghost"
+		class="text-muted-foreground"
+		title={triaging
+			? `Triaging${triage.waiting ? ` · ${triage.waiting} waiting` : ''}`
+			: `Check for new mail${toTriage ? ` · ${toTriage} unread` : ''}`}
+		aria-label="Check for new mail"
+		disabled={noAccounts}
+		onclick={() => syncMail(account ?? undefined)}
+		><RefreshCw class="size-3! {syncing || triaging ? 'animate-spin' : ''}" /></Button
+	>
+{/snippet}
+
 <div class="flex h-full min-h-0">
 	<section
-		class="flex w-[360px] shrink-0 flex-col border-r {ui.focus && open ? 'hidden' : ''}"
+		class="flex w-95 shrink-0 flex-col border-r bg-panel {ui.focus && open ? 'hidden' : ''}"
 		aria-label="Messages"
 	>
-		<header class="flex h-[60px] shrink-0 items-center gap-1.5 border-b pr-3 pl-2.5">
-			<!-- the folder -->
-			<DropdownMenu.Root>
-				<DropdownMenu.Trigger
-					class="flex min-w-0 shrink-0 items-baseline gap-1.5 rounded-md px-1.5 py-1 outline-hidden hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
-					title="Folder"
-				>
-					<h1 class="m-0 text-[17px] font-semibold tracking-tight">{viewLabel}</h1>
-					<ChevronDown class="size-3.5 shrink-0 self-center text-muted-foreground" />
-				</DropdownMenu.Trigger>
-				<DropdownMenu.Content align="start" class="w-52">
-					{#each VIEWS as v (v.id)}
-						<DropdownMenu.Item onSelect={() => goto(href({ view: v.id, m: null }))}>
-							<span class="flex-1">{v.label}</span>
-							{#if view === v.id}<Check class="size-3.5" />{/if}
-						</DropdownMenu.Item>
-					{/each}
-				</DropdownMenu.Content>
-			</DropdownMenu.Root>
-			<span class="min-w-0 flex-1 truncate text-[13px] text-muted-foreground" {title}
-				>{title}{#if toTriage}&nbsp;· {toTriage} to triage{/if}</span
-			>
-			{#if showTabs && device.on && triage.error && !triage.running}
-				<Button
-					size="icon-sm"
-					variant="ghost"
-					class="text-muted-foreground"
-					title="Triage stopped: {triage.error}"
-					aria-label="Triage stopped"
-					onclick={() => openSettings('mail')}><TriangleAlert /></Button
-				>
-			{/if}
+		<!-- the switcher sits on top of the list -->
+		<div class="relative z-3 flex h-15 shrink-0 items-center gap-0.5 border-b px-3">
+			<Switcher />
+			<span class="grow"></span>
 			<Button
-				size="icon-sm"
+				size="icon"
 				variant="ghost"
-				title={triaging
-					? `Triaging${triage.waiting ? ` · ${triage.waiting} waiting` : ''}`
-					: 'Sync now'}
-				disabled={noAccounts}
-				onclick={() => syncMail(account ?? undefined)}
-				><RefreshCw class={syncing || triaging ? 'animate-spin' : ''} /></Button
+				class="size-9 text-muted-foreground"
+				aria-label="Search"
+				title="Search (Ctrl K)"
+				onclick={() => (ui.palette = true)}><Search /></Button
 			>
-			<Button size="sm" disabled={noAccounts} onclick={() => writeNew(account)} title="Write (c)"
-				><PenLine />Write</Button
-			>
-		</header>
+		</div>
 		{#if showTabs}
-			<!-- the triage's tabs of the inbox -->
-			<div class="flex shrink-0 gap-0.5 border-b px-2.5 py-1.5 text-[13px]" role="tablist">
-				{#each [{ id: '' as const, label: 'All' }, ...TABS] as t (t.id)}
-					<button
-						role="tab"
-						aria-selected={tab === t.id}
-						class="h-7 rounded-md px-2 {tab === t.id
-							? 'bg-muted font-medium text-foreground'
-							: 'text-muted-foreground hover:text-foreground'}"
-						onclick={() => setTab(t.id)}>{t.label}</button
-					>
-				{/each}
+			<!-- with triage the categories lead; folder and account are muted context -->
+			<div class="flex items-center gap-0.5 pt-3 pr-3 pl-2 text-xs text-muted-foreground">
+				{@render folderMenu(false)}
+				<span aria-hidden="true" class="text-line2">·</span>
+				<AccountMenu {account} href={accountHref} class="h-6.5" />
+				<span class="grow"></span>
+				{@render status()}
+			</div>
+			<div class="border-b">
+				<TabPills {tab} {account} onpick={setTab} />
+			</div>
+		{:else}
+			<div class="flex items-center gap-1.5 border-b pt-3.5 pr-3 pb-3 pl-4 text-[13px]">
+				{@render folderMenu(true)}
+				<AccountMenu {account} href={accountHref} class="h-7.5 text-muted-foreground" />
+				<span class="grow"></span>
+				{@render status()}
 			</div>
 		{/if}
 		{#if noAccounts}
@@ -277,7 +307,7 @@
 			onmore={loadMore}
 		/>
 	</section>
-	<main class="flex min-w-0 flex-1 flex-col">
+	<main class="relative flex min-w-0 flex-1 flex-col">
 		{#if open}
 			{#key open}<MailReader
 					bind:this={reader}
@@ -291,6 +321,15 @@
 			<div class="grid flex-1 place-items-center text-sm text-muted-foreground">
 				{noAccounts ? '' : 'No conversation selected'}
 			</div>
+		{/if}
+		{#if !noAccounts}
+			<!-- Write: only the icon, floating over the reading pane -->
+			<button
+				class="absolute right-6 bottom-6 z-2 grid size-14 place-items-center rounded-full bg-foreground text-background shadow-[0_8px_24px_rgb(0_0_0/.3),0_2px_6px_rgb(0_0_0/.2)] transition-transform hover:scale-105"
+				aria-label="Write a new mail"
+				title="Write (c)"
+				onclick={() => writeNew(account)}><PenLine class="size-5" /></button
+			>
 		{/if}
 	</main>
 </div>

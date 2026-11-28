@@ -288,3 +288,143 @@ describe('caldav', () => {
 		expect(await remote('dav-e', other)).toContain('SUMMARY:Standup');
 	});
 });
+
+// ---------------------------------------------------------------- external calendars copied there
+
+const FEED = `BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Feed//EN
+METHOD:PUBLISH
+BEGIN:VTIMEZONE
+TZID:Europe/Berlin
+BEGIN:STANDARD
+DTSTART:19701025T030000
+RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU
+TZOFFSETFROM:+0200
+TZOFFSETTO:+0100
+END:STANDARD
+BEGIN:DAYLIGHT
+DTSTART:19700329T020000
+RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU
+TZOFFSETFROM:+0100
+TZOFFSETTO:+0200
+END:DAYLIGHT
+END:VTIMEZONE
+BEGIN:VEVENT
+UID:once@feed
+DTSTAMP:20261101T000000Z
+DTSTART:20261201T100000Z
+DTEND:20261201T110000Z
+SUMMARY:Concert
+ORGANIZER:mailto:boss@example.com
+ATTENDEE:mailto:me@example.com
+END:VEVENT
+BEGIN:VEVENT
+UID:weekly@feed
+DTSTAMP:20261101T000000Z
+DTSTART;TZID=Europe/Berlin:20261202T090000
+DTEND;TZID=Europe/Berlin:20261202T100000
+RRULE:FREQ=WEEKLY
+SUMMARY:Lecture
+END:VEVENT
+BEGIN:VEVENT
+UID:weekly@feed
+DTSTAMP:20261101T000000Z
+RECURRENCE-ID;TZID=Europe/Berlin:20261209T090000
+DTSTART;TZID=Europe/Berlin:20261209T110000
+DTEND;TZID=Europe/Berlin:20261209T120000
+SUMMARY:Lecture (moved)
+END:VEVENT
+BEGIN:VEVENT
+UID:other@feed
+DTSTAMP:20261101T000000Z
+DTSTART:20200101T100000Z
+SUMMARY:Long ago
+END:VEVENT
+END:VCALENDAR
+`;
+
+describe('external calendars copied to CalDAV', () => {
+	let ical: typeof import('../src/lib/server/ical.ts');
+	let feedCal: string;
+	const uids = new Set(['once@feed', 'weekly@feed']);
+	const copy = (text = FEED, keep?: Set<string>) =>
+		dav.exportFeed('f1', ical.feedResources([text], 'f1', uids), keep);
+	const once = () => ical.feedUid('f1', 'once@feed');
+	const weekly = () => ical.feedUid('f1', 'weekly@feed');
+	const events = () => db.list('events').length;
+
+	beforeAll(async () => {
+		ical = await import('../src/lib/server/ical.ts');
+		feedCal = await mkcalendar('feeds');
+		process.env.CALDAV_URL = feedCal;
+		await dav.sync();
+	});
+
+	test('one resource per UID, without ORGANIZER/ATTENDEE, marked as the feed’s', () => {
+		const res = ical.feedResources([FEED], 'f1', uids);
+		expect(Object.keys(res).sort()).toEqual([once(), weekly()].sort());
+		expect(res[once()]).not.toMatch(/ORGANIZER|ATTENDEE|METHOD/);
+		expect(res[once()]).toContain(`UID:${once()}`);
+		expect(ical.feedOf(res[once()])).toBe('f1');
+		expect(res[weekly()].match(/BEGIN:VEVENT/g)).toHaveLength(2); // with its moved occurrence
+		expect(res[weekly()]).toContain('TZID:Europe/Berlin');
+		expect(res[once()]).not.toContain('BEGIN:VTIMEZONE');
+		// copies coming back through a feed of our own calendar aren't copied again
+		expect(ical.feedResources([res[once()]], 'f1', new Set([once()]))).toEqual({});
+	});
+
+	test('they are sent there, and no events come of them here', async () => {
+		const n = events();
+		expect(copy()).toBe(true);
+		await dav.sync();
+		expect(dav.status()).toMatchObject({ pending: 0, error: null });
+		expect(await remote(once(), feedCal)).toContain('SUMMARY:Concert');
+		expect(await remote(weekly(), feedCal)).toContain('SUMMARY:Lecture (moved)');
+		expect(events()).toBe(n);
+	});
+
+	test('a new download that only stamps them anew sends nothing', async () => {
+		expect(copy(FEED.replaceAll('DTSTAMP:20261101T000000Z', 'DTSTAMP:20261128T120000Z'))).toBe(
+			false
+		);
+		expect(dav.status().pending).toBe(0);
+	});
+
+	test('pulled from there: still no events, and changes there are overwritten', async () => {
+		const n = events();
+		const theirs = (await remote(once(), feedCal))!.replace('SUMMARY:Concert', 'SUMMARY:Mine');
+		await fetch(`${feedCal}${once()}.ics`, { method: 'PUT', body: theirs });
+		expect(await dav.sync()).toBe(false);
+		expect(events()).toBe(n);
+		expect(copy()).toBe(true);
+		await dav.sync();
+		expect(await remote(once(), feedCal)).toContain('SUMMARY:Concert');
+	});
+
+	test('deleted there: it comes back', async () => {
+		await fetch(`${feedCal}${once()}.ics`, { method: 'DELETE' });
+		expect(await dav.sync()).toBe(false);
+		expect(copy()).toBe(true);
+		await dav.sync();
+		expect(await remote(once(), feedCal)).toContain('SUMMARY:Concert');
+	});
+
+	test('gone from the feed: gone there, unless kept', async () => {
+		const without = FEED.replace(/BEGIN:VEVENT\r?\nUID:once@feed[\s\S]*?END:VEVENT\r?\n/, '');
+		copy(without, new Set([once()]));
+		await dav.sync();
+		expect(await remote(once(), feedCal)).toContain('SUMMARY:Concert');
+		copy(without);
+		await dav.sync();
+		expect(await remote(once(), feedCal)).toBeNull();
+		expect(await remote(weekly(), feedCal)).toContain('SUMMARY:Lecture');
+	});
+
+	test('switched off: all copies go', async () => {
+		expect(dav.exportFeed('f1', null)).toBe(true);
+		await dav.sync();
+		expect(await remote(weekly(), feedCal)).toBeNull();
+		expect(dav.status().pending).toBe(0);
+	});
+});

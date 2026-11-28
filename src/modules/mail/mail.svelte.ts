@@ -30,6 +30,8 @@ import type {
 export const mail = $state({
 	/** Unread conversations in the inbox per account (those that show with the focused project). */
 	counts: {} as Record<string, number>,
+	/** The same per account and triage tab. */
+	tabCounts: {} as Record<string, Record<string, number>>,
 	syncing: {} as Record<string, boolean>,
 	/** Bumped when messages changed (server, own action, a later time passed): the page reloads. */
 	version: 0,
@@ -49,10 +51,20 @@ export const unread = (account?: string | null) =>
 		? (mail.counts[account] ?? 0)
 		: accounts().reduce((n, a) => n + (mail.counts[a.id] ?? 0), 0);
 
-export async function loadCounts() {
-	mail.counts = await api<Record<string, number>>(
-		`/api/mail/counts${ui.project ? `?project=${ui.project}` : ''}`
+/** Unread in one triage tab, of one account or of all. */
+export const unreadIn = (tab: string, account?: string | null) =>
+	(account ? [account] : accounts().map((a) => a.id)).reduce(
+		(n, a) => n + (mail.tabCounts[a]?.[tab] ?? 0),
+		0
 	);
+
+export async function loadCounts() {
+	const r = await api<{
+		accounts: Record<string, number>;
+		tabs: Record<string, Record<string, number>>;
+	}>(`/api/mail/counts${ui.project ? `?project=${ui.project}` : ''}`);
+	mail.counts = r.accounts;
+	mail.tabCounts = r.tabs;
 }
 
 /** What decides projects and focus, from the loaded docs. */

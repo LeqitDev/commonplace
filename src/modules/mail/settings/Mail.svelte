@@ -14,7 +14,7 @@
 	import Field from '#lib/components/settings/Field.svelte';
 	import Row from '#lib/components/settings/Row.svelte';
 	import Triage from './Triage.svelte';
-	import { card, h2, input, quiet, soft, tabPanel, when } from '#lib/components/settings/styles.ts';
+	import { card, input, quiet, soft, tabPanel, when } from '#lib/components/settings/styles.ts';
 
 	const list = $derived(
 		db.mail_accounts.all.toSorted((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? ''))
@@ -111,11 +111,7 @@
 	};
 </script>
 
-<div role="tabpanel" aria-labelledby="h-mail" class={tabPanel}>
-	<div class="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 pr-9">
-		<h2 id="h-mail" class={h2}>Mail</h2>
-		<span class="text-muted-foreground">Checked every 5 minutes and when the tab gets focus.</span>
-	</div>
+<div class={tabPanel}>
 	{#if list.length}
 		<div class={card}>
 			{#each list as a (a.id)}

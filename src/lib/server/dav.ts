@@ -11,7 +11,7 @@ import {
 } from 'tsdav';
 import ICAL from 'ical.js';
 import { db, get, list, put, remove, type Coll } from './db.ts';
-import { eventToIcs, parse, partOf, taskToIcs } from './ical.ts';
+import { eventToIcs, feedOf, parse, partOf, taskToIcs } from './ical.ts';
 import type { CalEvent, Task } from '../types.ts';
 
 interface Row {
@@ -102,10 +102,41 @@ const rebuild = db.transaction((coll: 'events' | 'tasks', docId: string) => {
 export function changed(coll: Coll, id: string) {
 	if (coll !== 'events' && coll !== 'tasks') return;
 	rebuild(coll, id);
-	clearTimeout(timer);
-	timer = setTimeout(() => void sync(false), 1000); // the editors save field by field
+	soon(); // the editors save field by field
 }
 let timer: ReturnType<typeof setTimeout> | undefined;
+function soon() {
+	clearTimeout(timer);
+	timer = setTimeout(() => void sync(false), 1000);
+}
+
+// External calendars switched to "Copy to CalDAV": their events are rows with coll 'feed', sent
+// like the others but never turned into docs (the planner shows them as feed events). The feed is
+// the truth: what is changed there is overwritten, what is deleted there comes back.
+
+/** Servers that stamp every download anew would have everything sent again each time. */
+const unstamped = (ics: string) => ics.replace(/^DTSTAMP[:;].*\r?\n/gm, '');
+
+/** Make the rows of feed `feedId` the given resources (`null`: none; `keep`: UIDs that stay). */
+export const exportFeed = db.transaction(
+	(feedId: string, resources: Record<string, string> | null, keep?: Set<string>) => {
+		const rows = sql.family.all(`feed-${feedId}-`, 'feed');
+		let changes = false;
+		for (const [uid, ics] of Object.entries(resources ?? {})) {
+			const r = rows.find((r) => r.uid === uid);
+			if (r && !r.deleted && unstamped(r.ics) === unstamped(ics)) continue;
+			sql.put.run(uid, 'feed', ics);
+			changes = true;
+		}
+		for (const r of rows)
+			if (!r.deleted && !(resources && r.uid in resources) && !keep?.has(r.uid)) {
+				(r.href ? sql.bury : sql.del).run(r.uid);
+				changes = true;
+			}
+		if (changes) soon();
+		return changes;
+	}
+);
 
 /** One-time conversion: docs from before there were resources get theirs. Returns how many. */
 export function migrate() {
@@ -161,7 +192,7 @@ const project = db.transaction((row: Row): boolean => {
 /** A resource is gone from the server. */
 const dropped = db.transaction((row: Row) => {
 	sql.del.run(row.uid);
-	const p = row.coll === 'other' ? null : parse(row.ics);
+	const p = row.coll === 'other' || row.coll === 'feed' ? null : parse(row.ics);
 	if (!p) return;
 	const parent = p.parent && sql.get.get(p.parent);
 	if (parent && !parent.deleted) return void project(parent);
@@ -208,8 +239,10 @@ async function send(r: Row, base: string) {
 	if (res.status !== 412 && res.status !== 404) throw new Error(`PUT ${res.status}`);
 	// changed (or gone) on the server since we saw it: our fields go on top of what is there now
 	const remote = res.status === 412 ? await fetchOne(url) : undefined;
-	sql.pulled.run(r.uid, r.coll, remote?.data ?? r.ics, remote ? url : null, remote?.etag ?? null);
-	rebuild(r.coll as 'events' | 'tasks', r.uid);
+	const feed = r.coll === 'feed'; // a copied feed event stays as the feed has it
+	const ics = feed ? r.ics : (remote?.data ?? r.ics);
+	sql.pulled.run(r.uid, r.coll, ics, remote ? url : null, remote?.etag ?? null);
+	if (!feed) rebuild(r.coll as 'events' | 'tasks', r.uid);
 	return true;
 }
 
@@ -218,7 +251,7 @@ async function push() {
 	for (let round = 0; round < 2; round++) {
 		let again = false;
 		for (const r of sql.dirty.all()) {
-			const base = urls[r.coll as 'events' | 'tasks'];
+			const base = urls[r.coll === 'feed' ? 'events' : (r.coll as 'events' | 'tasks')];
 			if (base && (await send(r, base))) again = true;
 		}
 		if (!again) return;
@@ -274,6 +307,11 @@ async function pull() {
 				continue;
 			}
 			const cur = sql.get.get(p.uid);
+			// a copied feed event: no doc of it (what was changed there is overwritten)
+			if (cur?.coll === 'feed' || feedOf(o.data)) {
+				sql.pulled.run(p.uid, 'feed', cur?.dirty ? cur.ics : o.data, href, o.etag ?? null);
+				continue;
+			}
 			sql.pulled.run(p.uid, p.coll, o.data, href, o.etag ?? null);
 			// changed here as well: our fields go on top, and it stays to be pushed
 			if (cur?.dirty) {
@@ -288,7 +326,7 @@ async function pull() {
 				sql.pulled.run(r.uid, r.coll, r.ics, null, null); // push it again
 			else {
 				dropped(r);
-				changes ||= r.coll !== 'other' && !r.deleted;
+				changes ||= r.coll !== 'other' && r.coll !== 'feed' && !r.deleted;
 			}
 		}
 		if (ctag) setMeta(`ctag:${base}`, ctag);

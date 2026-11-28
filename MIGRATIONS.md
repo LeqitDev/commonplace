@@ -2,6 +2,23 @@
 
 Newest first. Each entry says what changed, whether existing data keeps working, and what to do when upgrading.
 
+## 2026-11-28: External calendars can be copied to CalDAV
+
+**No action needed.** Nothing changes until a feed is switched on.
+
+- **Feed doc**: new optional field `reexport` (missing = off), "Copy to CalDAV" in Settings › Calendars. When it is on, the feed's events in the sync window go into the `CALDAV_URL` collection as resources of their own. The resource is named and has the UID `feed-<feedId>-<sha1(UID) cut to 20>`, it carries `X-COMMONPLACE-FEED:<feedId>`, and ORGANIZER/ATTENDEE are removed.
+- **commonplace.db**: these copies are rows of table `dav` with `coll = 'feed'`. They never become `events` docs, and resources marked with `X-COMMONPLACE-FEED` that come from the server don't either. Switching the feed off, disabling it or removing it deletes the copies there. An older version that pulls such a copy would see it as an ordinary event, so don't switch it on while an older instance syncs the same collection.
+
+## 2026-11-27: Header shell (switcher instead of the sidebar, settings page)
+
+**No action needed.** Nothing stored changes shape; old data and settings work as they are.
+
+- **Settings doc**: new optional field `switcher` (`'tiles' | 'roll'`, missing = tiles), set in Settings › General.
+- **API**: `GET /api/mail/counts` now returns `{ accounts, tabs }` (unread per account, and per account and triage tab) instead of the bare per-account map. Only the app itself calls it; an open tab from before the update shows wrong mail counts until it is reloaded.
+- **URLs**: `/settings#<tab>` is now the settings page itself (it used to open the floating panel over the home page); old links keep working.
+- **Browser** (harmless leftovers, no longer read): `localStorage['panel:settings']` (the settings panel's corner), the `sidebar_state` cookie, and `collapsed.more` / `collapsed.mail` in `localStorage.collapsed`. New per-browser keys: `calMonth` (the month in the tasks pane folded), and `calView` may now be `timeGridRolling` (5 days).
+- **Code**: the module extension point `footer` is now `status`, `NavItem.extra` is gone and `MoreItem` has `key`; `SettingsTab` has an optional `description`.
+
 ## 2026-11-25: Mail triage tabs, sender history, codes, DHL tracking, summaries
 
 **No action needed; mail of the last two weeks is triaged again by itself.** The inbox split "Needs you / Other" became the tabs All · Personal · Orders · News · Ads.

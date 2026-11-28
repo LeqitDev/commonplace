@@ -33,20 +33,15 @@
 	--line2: #d4d4d4;
 	--panel-shadow: 0 14px 44px rgb(0 0 0 / 0.2), 0 2px 6px rgb(0 0 0 / 0.08);
 	--lift-shadow: 0 10px 28px rgb(0 0 0 / 0.2);
+	/* the switcher pane swelling out of the page corner */
+	--swell: 5px 5px 14px -8px rgb(0 0 0 / 0.28);
+	--wknd: #fcfcfc;
 	--chart-1: oklch(0.87 0 0);
 	--chart-2: oklch(0.556 0 0);
 	--chart-3: oklch(0.439 0 0);
 	--chart-4: oklch(0.371 0 0);
 	--chart-5: oklch(0.269 0 0);
 	--radius: 0.5rem;
-	--sidebar: #fafafa;
-	--sidebar-foreground: #171717;
-	--sidebar-primary: #171717;
-	--sidebar-primary-foreground: #ffffff;
-	--sidebar-accent: #f0f0f0;
-	--sidebar-accent-foreground: #171717;
-	--sidebar-border: #ebebeb;
-	--sidebar-ring: #a3a3a3;
 }
 
 .dark {
@@ -73,31 +68,17 @@
 	--line2: #3d3d3d;
 	--panel-shadow: 0 14px 44px rgb(0 0 0 / 0.75), 0 2px 6px rgb(0 0 0 / 0.5);
 	--lift-shadow: 0 10px 28px rgb(0 0 0 / 0.7);
+	--swell: 6px 6px 16px -8px rgb(0 0 0 / 0.8);
+	--wknd: #141414;
 	--chart-1: oklch(0.87 0 0);
 	--chart-2: oklch(0.556 0 0);
 	--chart-3: oklch(0.439 0 0);
 	--chart-4: oklch(0.371 0 0);
 	--chart-5: oklch(0.269 0 0);
-	--sidebar: #161616;
-	--sidebar-foreground: #ededed;
-	--sidebar-primary: #ededed;
-	--sidebar-primary-foreground: #111111;
-	--sidebar-accent: #222222;
-	--sidebar-accent-foreground: #ededed;
-	--sidebar-border: #262626;
-	--sidebar-ring: #636363;
 }
 
 @theme inline {
 	--font-sans: 'Inter Variable', sans-serif;
-	--color-sidebar-ring: var(--sidebar-ring);
-	--color-sidebar-border: var(--sidebar-border);
-	--color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-	--color-sidebar-accent: var(--sidebar-accent);
-	--color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-	--color-sidebar-primary: var(--sidebar-primary);
-	--color-sidebar-foreground: var(--sidebar-foreground);
-	--color-sidebar: var(--sidebar);
 	--color-chart-5: var(--chart-5);
 	--color-chart-4: var(--chart-4);
 	--color-chart-3: var(--chart-3);
@@ -249,13 +230,17 @@
 /* the block: grey fill, no stripe (forma tints it and draws a 6px border in the colour) */
 .cal .ev:is(.ev-event, .ev-draft, .ev-feed, .ev-task, .ev-deadline):not(.task-bg) {
 	border: 0 !important;
-	border-radius: 6px !important;
+	border-radius: 8px !important;
 	background: var(--ev) !important;
 	color: var(--foreground) !important;
 	box-shadow: none;
 }
 .cal .ev:not(.task-bg) > div:not(:empty) {
 	padding: 4px 8px;
+}
+/* timed blocks with a time line have room to breathe */
+.cal .ev:not(.task-bg):has(.ev-time) > div:not(:empty) {
+	padding: 6px 9px;
 }
 /* month view: timed entries are list items, a plain line (forma's own dot is the empty first div) */
 .cal .ev > div:first-child:empty {
@@ -282,6 +267,27 @@
 .cal .ev.ev-feed:not(.task-bg) {
 	background: var(--background) !important;
 	box-shadow: inset 0 0 0 1px var(--line2);
+}
+/* "Soft outline": a faint wash of the colour fading from top to bottom inside a muted edge (feeds
+   at two thirds of it, on the page colour). Uncoloured entries stay plain grey. */
+.cal .ev.ev-event:not(.ev-nc, .task-bg, .tentative) {
+	background:
+		linear-gradient(
+			180deg,
+			color-mix(in srgb, var(--fc-event-color) 14%, transparent),
+			color-mix(in srgb, var(--fc-event-color) 3%, transparent)
+		),
+		var(--ev) !important;
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fc-event-color) 13%, transparent);
+}
+.cal .ev.ev-feed:not(.ev-nc, .task-bg, .tentative) {
+	background:
+		linear-gradient(
+			180deg,
+			color-mix(in srgb, var(--fc-event-color) 9%, transparent),
+			color-mix(in srgb, var(--fc-event-color) 2%, transparent)
+		),
+		var(--background) !important;
 }
 .cal .ev.ev-event.tentative:not(.task-bg) {
 	background: repeating-linear-gradient(
@@ -407,6 +413,32 @@
 .cal .cal-today {
 	background-color: var(--panel);
 }
+/* the hour labels: their inherited line height and margins would make every half hour 33px tall */
+.cal .cal-slot,
+.cal .cal-slot * {
+	line-height: 14px;
+}
+.cal .cal-slot * {
+	margin-block: 4px 0;
+}
+.cal .cal-wknd {
+	background-color: var(--wknd);
+}
+/* now: a line in the ink with a small dot (forma draws both with borders) */
+.cal .cal-now {
+	border-color: var(--foreground);
+}
+.cal .cal-now-dot {
+	margin: -4px;
+	border-width: 4px;
+	border-color: var(--foreground);
+}
+.cal .dh-tag {
+	margin-left: 8px;
+	color: var(--muted-foreground);
+	font-size: 11.5px;
+	font-weight: 400;
+}
 .cal .ev {
 	font-size: 13px;
 	line-height: 1.35;
@@ -425,8 +457,8 @@
 .cal .dh-n.dh-today {
 	display: inline-grid;
 	place-items: center;
-	width: 28px;
-	height: 28px;
+	width: 30px;
+	height: 30px;
 	border-radius: 50%;
 	background: var(--primary);
 	color: var(--primary-foreground);

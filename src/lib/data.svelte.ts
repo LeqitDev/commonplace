@@ -259,6 +259,7 @@ export const DEFAULT_SETTINGS: Required<Omit<Settings, keyof import('./types.ts'
 	dailyTemplate: '## Plan\n\n- \n\n## Log\n\n',
 	cardTemplate: '',
 	firstDay: 1,
+	switcher: 'tiles',
 	pens: DEFAULT_PENS,
 	features: {},
 	triage: {}

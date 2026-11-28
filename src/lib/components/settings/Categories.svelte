@@ -3,7 +3,7 @@
 	import { create, db, remove, update } from '#lib/data.svelte.ts';
 	import Plus from '@lucide/svelte/icons/plus';
 	import Trash from '@lucide/svelte/icons/trash-2';
-	import { addRow, card, h2, tabPanel } from './styles.ts';
+	import { addRow, card, tabPanel } from './styles.ts';
 
 	async function add() {
 		const c = await create('categories', { name: 'New category', color: '#888888' });
@@ -15,11 +15,7 @@
 	}
 </script>
 
-<div role="tabpanel" aria-labelledby="h-cat" class={tabPanel}>
-	<div class="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 pr-9">
-		<h2 id="h-cat" class={h2}>Categories</h2>
-		<span class="text-muted-foreground">A category's colour wins over the project's.</span>
-	</div>
+<div class={tabPanel}>
 	<div class={card}>
 		{#each db.categories.all as c (c.id)}
 			<div class="flex h-12 items-center gap-1.5 border-t pr-2 pl-2.5 first:border-t-0">

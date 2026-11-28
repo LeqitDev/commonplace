@@ -34,7 +34,14 @@ export default {
 		['Alt Shift ← · →', 'Note: new table column left · right']
 	],
 	settingsTabs: [
-		{ id: 'templates', label: 'Templates', icon: FileText, component: Templates, order: 70 }
+		{
+			id: 'templates',
+			label: 'Templates',
+			icon: FileText,
+			component: Templates,
+			order: 70,
+			description: 'What new notes start with.'
+		}
 	],
 	projectSections: [{ order: 10, column: 2, component: ProjectNotes }],
 	services: { openDailyNote }

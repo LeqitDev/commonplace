@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PageBar from '#lib/components/app/PageBar.svelte';
 	// Flashcard review: due cards of all decks in focus (or one deck via ?deck=), again / good.
 	// "Again" brings the card back in a minute, "Good" is done for this session (src/lib/cards.ts).
 	import { page } from '$app/state';
@@ -80,55 +81,61 @@
 	);
 </script>
 
-<div class="mx-auto flex h-full w-full max-w-3xl flex-col gap-6 overflow-y-auto p-6">
-	<div class="flex items-baseline gap-3">
-		<h1 class="text-lg font-semibold">
-			Review{deckId && decks[0] ? `: ${decks[0].title}` : ''}
-		</h1>
-		<span class="text-sm text-muted-foreground" data-testid="counts"
-			>{due.length} due{repeat.length ? ` · ${repeat.length} to repeat` : ''} · today {done.good}
-			good · {done.again} again</span
-		>
-		{#if deckId}<a class="ml-auto text-sm underline underline-offset-4" href="/review">All decks</a
-			>{/if}
-	</div>
-
-	{#if card}
-		{@const deck = db.notes.items[card.deckId]}
-		{@const tpl = (s: string) => applyTemplate(s, deck?.cardTemplate, settings().cardTemplate)}
-		<!-- keyed: a new card must not show the previous card's rendering while it compiles -->
-		{#key card.id}
-			<div class="flex flex-col gap-4 rounded-xl border p-6">
-				<div class="flex gap-2 text-xs text-muted-foreground">
-					<a class="hover:underline" href={`/notes/${card.deckId}`}>{deck?.title}</a>
-					{#if !isDue(card, now)}<span>· repeat</span>{/if}
-				</div>
-				<TypstView src={tpl(card.front)} />
-				{#if shown}
-					<div class="border-t"></div>
-					<TypstView src={tpl(card.back)} />
-				{/if}
+<div class="flex h-full min-h-0 flex-col">
+	<PageBar />
+	<div class="min-h-0 flex-1 overflow-y-auto">
+		<div class="mx-auto flex w-full max-w-3xl flex-col gap-6 p-6">
+			<div class="flex items-baseline gap-3">
+				<h1 class="text-lg font-semibold">
+					Review{deckId && decks[0] ? `: ${decks[0].title}` : ''}
+				</h1>
+				<span class="text-sm text-muted-foreground" data-testid="counts"
+					>{due.length} due{repeat.length ? ` · ${repeat.length} to repeat` : ''} · today {done.good}
+					good · {done.again} again</span
+				>
+				{#if deckId}<a class="ml-auto text-sm underline underline-offset-4" href="/review"
+						>All decks</a
+					>{/if}
 			</div>
-		{/key}
-		<div class="flex justify-center gap-3">
-			{#if shown}
-				<Button variant="outline" class="w-36" onclick={() => answer(false)}
-					>Again <kbd class="text-xs text-muted-foreground">1</kbd></Button
-				>
-				<Button class="w-36" onclick={() => answer(true)}
-					>Good <kbd class="text-xs opacity-70">2</kbd></Button
-				>
+
+			{#if card}
+				{@const deck = db.notes.items[card.deckId]}
+				{@const tpl = (s: string) => applyTemplate(s, deck?.cardTemplate, settings().cardTemplate)}
+				<!-- keyed: a new card must not show the previous card's rendering while it compiles -->
+				{#key card.id}
+					<div class="flex flex-col gap-4 rounded-xl border p-6">
+						<div class="flex gap-2 text-xs text-muted-foreground">
+							<a class="hover:underline" href={`/notes/${card.deckId}`}>{deck?.title}</a>
+							{#if !isDue(card, now)}<span>· repeat</span>{/if}
+						</div>
+						<TypstView src={tpl(card.front)} />
+						{#if shown}
+							<div class="border-t"></div>
+							<TypstView src={tpl(card.back)} />
+						{/if}
+					</div>
+				{/key}
+				<div class="flex justify-center gap-3">
+					{#if shown}
+						<Button variant="outline" class="w-36" onclick={() => answer(false)}
+							>Again <kbd class="text-xs text-muted-foreground">1</kbd></Button
+						>
+						<Button class="w-36" onclick={() => answer(true)}
+							>Good <kbd class="text-xs opacity-70">2</kbd></Button
+						>
+					{:else}
+						<Button variant="outline" class="w-48" onclick={() => (shown = true)}
+							>Show answer <kbd class="text-xs text-muted-foreground">Space</kbd></Button
+						>
+					{/if}
+				</div>
 			{:else}
-				<Button variant="outline" class="w-48" onclick={() => (shown = true)}
-					>Show answer <kbd class="text-xs text-muted-foreground">Space</kbd></Button
-				>
+				<p class="text-sm text-muted-foreground">
+					{decks.length
+						? 'Nothing due. Well done.'
+						: 'No decks yet: create one with "+" → Flashcard deck in the notes tree.'}
+				</p>
 			{/if}
 		</div>
-	{:else}
-		<p class="text-sm text-muted-foreground">
-			{decks.length
-				? 'Nothing due. Well done.'
-				: 'No decks yet: create one with "+" → Flashcard deck in the notes tree.'}
-		</p>
-	{/if}
+	</div>
 </div>

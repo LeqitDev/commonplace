@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Pomodoro timer in a floating panel: opened from "More" in the sidebar, the footer chip (while a
+	// Pomodoro timer in a floating panel: opened from "All apps", the time beside the switcher (while a
 	// session runs) or the palette. `p` starts/pauses it from anywhere.
 	import { PHASES, clock, pomo, remaining, running, toggle, reset } from './pomodoro.svelte.ts';
 	import { db } from '#lib/data.svelte.ts';

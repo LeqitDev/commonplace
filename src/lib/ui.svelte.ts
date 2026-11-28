@@ -1,4 +1,5 @@
 // Global UI state (focused project, focus mode, palette, open editors).
+import { goto } from '$app/navigation';
 import { db } from './data.svelte.ts';
 import type { CalEvent, SearchHit } from './types.ts';
 
@@ -26,25 +27,25 @@ export const ui = $state({
 	slotFor: null as import('./types.ts').MailThreadRow | null,
 	/** Draft open in the compose panel. */
 	compose: null as string | null,
-	/** Tab open in the floating settings panel. */
-	settings: null as SettingsTab | null,
+	/** The "All apps" dialog is open. */
+	apps: false,
 	/** The floating pomodoro panel is open. */
 	pomodoro: false,
 	/** The keyboard shortcut help is open. */
 	help: false,
 	/** The pane beside the calendar (the tasks module's `calendarAside`) is shown. */
 	calPane: stored('calPane') !== 'hide',
-	calendarDate: null as string | null // jump target for the calendar
+	calendarDate: null as string | null, // jump target for the calendar
+	/** The days the calendar shows (set by the calendar, drawn as a band by the pane's month). */
+	calRange: null as { start: Date; end: Date } | null
 });
 
 /** Id of a settings tab: 'general', 'categories' or one a module adds (`ClientModule.settingsTabs`). */
 export type SettingsTab = string;
 
-/** Opens the floating settings panel over the current page (one panel at a time). */
+/** Opens the settings page on a tab. */
 export function openSettings(tab: SettingsTab = 'general') {
-	ui.task = null;
-	ui.event = null;
-	ui.settings = tab;
+	void goto(`/settings#${tab}`);
 }
 
 export function setCalPane(on: boolean) {

@@ -1,4 +1,4 @@
-// Open/closed state of collapsible lists (sidebar groups, "More", mail accounts, notes tree nodes)
+// Open/closed state of collapsible lists (project groups in the switcher, notes tree nodes)
 // and the item being renamed inline. Kept per browser.
 const load = () => {
 	try {

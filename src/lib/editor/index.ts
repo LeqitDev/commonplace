@@ -115,7 +115,7 @@ export const extensions = (o: Omit<EditorOptions, 'value'>): Extension => [
 	stayInCells,
 	keepPipes,
 	keymap.of([
-		{ key: 'Mod-b', run: toggle('**'), stopPropagation: true }, // else the sidebar toggles too
+		{ key: 'Mod-b', run: toggle('**') },
 		{ key: 'Mod-i', run: toggle('*') },
 		{ key: 'Mod-e', run: toggle('`') },
 		{ key: 'Mod-Shift-x', run: toggle('~~') },

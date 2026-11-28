@@ -16,23 +16,23 @@ export interface NavItem {
 	icon: Component;
 	/** Shortcut shown in the tooltip (bound through `keys`). */
 	key?: string;
-	/** Position in the sidebar (core: settings = 90). */
+	/** Position among the apps; the nav entries are the switcher's tiles. */
 	order: number;
-	/** A count beside the entry. */
+	/** A count on the entry's tile. */
 	badge?: () => number;
-	/** Drawn inside the entry's `Sidebar.MenuItem` (menu action, sub-list). */
-	extra?: Component;
 }
 
 export interface MoreItem {
 	label: string;
 	icon: Component;
 	title?: string;
+	/** Shortcut shown in "All apps" (bound through `keys`). */
+	key?: string;
 	active?: () => boolean;
 	/** A page: drawn as a link, active on its path. Without it, `run` is called. */
 	href?: string;
 	run?: () => void;
-	/** A count shown beside it (inside "More" only, so it doesn't call for attention). */
+	/** A count on its entry in "All apps" (only there, so it doesn't call for attention). */
 	badge?: () => number | undefined;
 }
 
@@ -46,6 +46,8 @@ export interface SettingsTab {
 	label: string;
 	icon: Component;
 	component: Component;
+	/** Under the section's heading on the settings page. */
+	description?: string;
 	/** Position among the tabs (core: general 0, categories 10). */
 	order: number;
 	/** A sync error to flag on the tab. */
@@ -96,10 +98,10 @@ export interface Services {
 export interface ClientModule {
 	id: ModuleId;
 	nav?: NavItem[];
-	/** Entries under the sidebar's "More". */
+	/** Entries of "All apps" besides the nav entries (Review, Pomodoro). */
 	more?: MoreItem[];
-	/** Drawn in the sidebar footer above the buttons. */
-	footer?: Component[];
+	/** Drawn right of the switcher, quietly (the pomodoro time). */
+	status?: Component[];
 	commands?: Command[];
 	/** "Create" entries of the palette, made from what was typed. */
 	create?: { label: string; run: (title: string) => unknown }[];
