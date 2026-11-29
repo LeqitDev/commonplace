@@ -7,14 +7,17 @@
 	import MarkdownEditor from '#lib/components/editor/MarkdownEditor.svelte';
 	import MetaFields from '#lib/components/app/MetaFields.svelte';
 	import ProjectIcon from '#lib/components/app/ProjectIcon.svelte';
-	import { api, db, fetchDoc, update } from '#lib/data.svelte.ts';
+	import { api, db, featureOn, fetchDoc, update } from '#lib/data.svelte.ts';
+	import { parseDate } from '#lib/tasks.ts';
+	import { format } from 'date-fns';
+	import CalendarIcon from '@lucide/svelte/icons/calendar';
 	import { noteType, slot } from '#lib/slots.svelte.ts';
 	import { removeNote } from '#modules/notes/tree.svelte.ts';
 	import { confirmAction } from '#lib/choice.svelte.ts';
 	import { canvasText } from '#lib/canvas.ts';
 	import { autosaver } from '#modules/notes/notes.ts';
 	import { bindKeys } from '#lib/shortcuts.ts';
-	import { hrefFor, pick } from '#lib/ui.svelte.ts';
+	import { hrefFor, pick, ui } from '#lib/ui.svelte.ts';
 	import type { SearchHit } from '#lib/types.ts';
 	import Link from '@lucide/svelte/icons/link';
 	import Ellipsis from '@lucide/svelte/icons/ellipsis';
@@ -25,6 +28,19 @@
 	let backlinks: SearchHit[] = $state([]);
 	const note = $derived(loaded ? db.notes.items[loaded] : undefined);
 	const project = $derived(note?.projectId ? db.projects.items[note.projectId] : undefined);
+	/** The event the note was attached to (and the occurrence's start): the chip opens it. */
+	const event = $derived(
+		note?.event && featureOn('calendar') ? db.events.items[note.event.id] : undefined
+	);
+	const eventAt = $derived(event && parseDate(note?.event?.at ?? event.start));
+	function openEvent() {
+		if (!event || !note?.event) return;
+		const at = note.event.at;
+		ui.task = null;
+		ui.event = { id: event.id, ...(at && { occurrence: parseDate(at).toISOString() }) };
+		ui.calendarDate = at ?? event.start;
+		goto('/calendar');
+	}
 	let saver: ReturnType<typeof autosaver> | undefined = $state.raw();
 	const kind = $derived(noteType(note?.type));
 	/** Types a markdown note can become (canvas), and markdown again. */
@@ -104,6 +120,18 @@
 				onchange={(e) => update('notes', note.id, { title: e.currentTarget.value })}
 			/>
 			{#each slot('itemBadges') as Badge (Badge)}<Badge item={note} />{/each}
+			{#if event && eventAt}
+				<button
+					class="flex h-[26px] max-w-full min-w-0 items-center gap-1.5 rounded-full border border-line2 px-2.5 text-xs hover:bg-muted"
+					title="Open the event in the calendar"
+					onclick={openEvent}
+					><CalendarIcon class="size-3.5 shrink-0 text-muted-foreground" /><span class="truncate"
+						>{event.title}</span
+					><span class="shrink-0 text-muted-foreground tabular-nums"
+						>{format(eventAt, event.allDay ? 'EEE d MMM' : 'EEE d MMM, HH:mm')}</span
+					></button
+				>
+			{/if}
 			{#if backlinks.length}
 				<Popover.Root>
 					<Popover.Trigger class="text-xs text-muted-foreground hover:underline"

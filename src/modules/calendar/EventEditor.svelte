@@ -16,6 +16,8 @@
 	import { ui } from '#lib/ui.svelte.ts';
 	import type { CalEvent, EventTime } from '#lib/types.ts';
 	import { addDays, format } from 'date-fns';
+	import { describeWhen, parseWhen } from '#lib/when.ts';
+	import { timesOf } from './schedule.ts';
 	import { RRule } from 'rrule';
 	import X from '@lucide/svelte/icons/x';
 	import Pencil from '@lucide/svelte/icons/pencil';
@@ -95,9 +97,18 @@
 		setTimes([...(e.times ?? []), { start: next(e.start)!, end: next(e.end), rrule }]);
 	}
 
+	// a date typed into a new event's title ("Dentist fri 14:00") is shown under it and applied on
+	// "Create": the draft moves there and keeps the rest as its title (nothing moves while typing)
+	let typed = $state('');
+	$effect(() => {
+		if (!ui.draft) typed = '';
+	});
+	const found = $derived(ui.draft && typed.trim() ? parseWhen(typed) : null);
+
 	async function createDraft() {
 		if (!ui.draft) return;
 		const doc = $state.snapshot(ui.draft);
+		if (found) Object.assign(doc, { title: found.title || 'New event', ...timesOf(found) });
 		ui.draft = null;
 		await create('events', doc);
 	}
@@ -181,6 +192,12 @@
 			: 0;
 		return { start, end: new Date(start.getTime() + dur), dur };
 	});
+	/** Which occurrence the panel shows, for those of a series or of a further time (`NoteEvent.at`). */
+	const at = $derived(
+		span && (clicked?.rrule || ui.event?.time !== undefined)
+			? localIso(span.start, !!e?.allDay)
+			: undefined
+	);
 	const length = (ms: number) => {
 		const m = Math.round(ms / 60_000);
 		return m < 60 ? `${m} min` : `${+(m / 60).toFixed(1)} h`;
@@ -300,6 +317,11 @@
 						class="-ml-2.5 text-muted-foreground"
 						onclick={() => service('openDailyNote')?.(span.start)}><FileText />Daily note</Button
 					>{/if}
+				{#if span}{#each slot('eventActions') as Action (Action)}<Action
+							event={e}
+							start={span.start}
+							{at}
+						/>{/each}{/if}
 				<div class="grow"></div>
 				<Button onclick={startEdit}
 					>Edit <kbd class="rounded border border-current px-1 text-[11px] opacity-75">E</kbd
@@ -327,6 +349,7 @@
 					value={e.title}
 					autofocus={!!ui.draft}
 					onchange={(ev) => set({ title: ev.currentTarget.value })}
+					oninput={(ev) => ui.draft && (typed = ev.currentTarget.value)}
 					onfocus={(ev) => e.title === 'New event' && ev.currentTarget.select()}
 					onkeydown={(ev) => {
 						if (ev.key !== 'Enter' || !ui.draft) return;
@@ -335,6 +358,11 @@
 						createDraft();
 					}}
 				/>
+				{#if found}
+					<p class="-mt-2 text-xs text-muted-foreground tabular-nums">
+						→ {describeWhen(found)}{found.title ? ` · “${found.title}”` : ''}
+					</p>
+				{/if}
 
 				<div class="grid grid-cols-[84px_minmax(0,1fr)] items-center gap-y-2">
 					<span class="text-muted-foreground">All day</span>

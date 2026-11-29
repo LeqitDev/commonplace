@@ -73,8 +73,9 @@ export const ctx = (): MailCtx => ({
 	accounts: db.mail_accounts.items,
 	projects: db.projects.all
 });
-export const projectOf = (t: Pick<MailThreadRow, 'thread' | 'account' | 'senders'>) =>
-	threadProject(t, ctx());
+export const projectOf = (
+	t: Pick<MailThreadRow, 'thread' | 'account' | 'senders'> & { project?: string | null }
+) => threadProject(t, ctx());
 
 /** Ask the server to sync (it returns at once; progress comes as events). */
 export function syncMail(id?: string) {

@@ -15,7 +15,8 @@ import type { RequestHandler } from './$types';
 // conversation's triage with its labels, sender rule and parcels (the reader); GET ?summaries=5 →
 // triaged mail still without a sentence of the summary model (a pass of its own after the decisions).
 // POST { msgid, model, version, answers } → the summary (tab, due …); POST { msgid, summary }: the
-// sentence of the optional summary model. DELETE: "run again" on the window.
+// sentence of the optional summary model. DELETE: "run again" on the window (the decision model's
+// answers; DELETE ?what=summaries: the summary model's sentences).
 export const GET: RequestHandler = async ({ url }) => {
 	const thread = url.searchParams.get('thread');
 	if (thread) return Response.json(ofThread(thread));
@@ -36,7 +37,7 @@ export const POST: RequestHandler = async ({ request }) => {
 	);
 };
 
-export const DELETE: RequestHandler = () => {
-	clear();
+export const DELETE: RequestHandler = ({ url }) => {
+	clear(url.searchParams.get('what') === 'summaries' ? 'summaries' : 'decisions');
 	return Response.json(status());
 };

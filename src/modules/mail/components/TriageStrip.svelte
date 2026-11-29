@@ -246,13 +246,18 @@
 						<span class="min-w-0 truncate {lab != null ? 'text-muted-foreground line-through' : ''}"
 							>{a.text}{#if a.close}<span class="text-muted-foreground"> {a.close}</span>{/if}</span
 						>
-						<AppSelect
-							class="h-7 text-xs {lab != null ? 'font-medium' : 'text-muted-foreground'}"
-							value={lab == null ? '' : String(lab)}
-							options={options(q.name)}
-							onchange={(v) => correct(q.name, v)}
-							title="The right answer"
-						/>
+						{#if q.type === 'choice' && !q.items.length}
+							<!-- options of their own per mail (the projects): corrected in the project menu -->
+							<span class="text-[11.5px] text-muted-foreground">In the project menu</span>
+						{:else}
+							<AppSelect
+								class="h-7 text-xs {lab != null ? 'font-medium' : 'text-muted-foreground'}"
+								value={lab == null ? '' : String(lab)}
+								options={options(q.name)}
+								onchange={(v) => correct(q.name, v)}
+								title="The right answer"
+							/>
+						{/if}
 					{/each}
 				</div>
 				<p class="m-0 border-t px-4 py-2 text-[11.5px] text-muted-foreground">

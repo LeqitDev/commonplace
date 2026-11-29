@@ -872,9 +872,23 @@ describe('facts, waiting mail, answers and labels (server)', () => {
 		expect(JSON.parse(saved.state).email.subject).toContain('Übungsblatt 5');
 		expect(tri.status()).toMatchObject({ labels: 1 });
 
-		// "run again" and a changed question set bring them back
+		// "run again" and a changed question set bring them back; the summary stays until its own run
+		const summaryOf = () =>
+			store.mdb
+				.query<{ summary: string | null }, []>(
+					"SELECT summary FROM triage WHERE msgid = '<t1@uni>'"
+				)
+				.get()?.summary;
+		tri.saveSummary({ msgid: '<t1@uni>', summary: 'Erika asks for sheet 5 by Friday.' });
 		tri.clear();
+		expect(tri.status()).toMatchObject({ summarised: 0 });
 		expect((await tri.pending(10)).filter((i) => i.msgid.endsWith('@uni>'))).toHaveLength(2);
+		await tri.save({ msgid: '<t1@uni>', model: 'm', version: t.VERSION, answers: work });
+		expect(summaryOf()).toBe('Erika asks for sheet 5 by Friday.');
+		expect(tri.status()).toMatchObject({ summarised: 1 });
+		tri.clear('summaries');
+		expect(summaryOf()).toBe(null);
+		expect(tri.needsSummary(10).map((i) => i.msgid)).toContain('<t1@uni>');
 	});
 });
 
@@ -943,4 +957,187 @@ describe.skipIf(!process.env.TRIAGE_TEST_URL)('against the local model', () => {
 		expect(t.yes(a, 'Action needed?')!).toBeGreaterThanOrEqual(0.5);
 		expect(t.top(a, 'Category')?.value).toBe('Work');
 	}, 120_000);
+});
+
+describe('projects', () => {
+	const choices = {
+		Project: [
+			{ v: 'Thesis', d: 'Group: Uni' },
+			{ v: 'Flat', d: '' },
+			{ v: t.NO_PROJECT, d: '' }
+		]
+	};
+	/** Answers everything with its first option, `Project` with these probabilities. */
+	const model =
+		(project: Record<string, number>, asked: t.ApiQuestion[][] = []): t.Call =>
+		async ({ questions }) => {
+			asked.push(questions);
+			return {
+				answers: questions.map((x) =>
+					x.type === 'predicate'
+						? { name: x.name, probability: 0.05 }
+						: x.type === 'choice'
+							? {
+									name: x.name,
+									probabilities: x.choices.map((c, i) => ({
+										value: c.value,
+										probability: x.name === 'Project' ? (project[c.value] ?? 0) : i === 0 ? 1 : 0
+									}))
+								}
+							: {
+									name: x.name,
+									probabilities: x.levels.map((_, i) => ({
+										value: i,
+										probability: i === 0 ? 1 : 0
+									}))
+								}
+				)
+			};
+		};
+	const at = '2026-11-18T08:12:00Z';
+
+	test("asked with the second round, with the mail's projects; only a sure answer counts", async () => {
+		const asked: t.ApiQuestion[][] = [];
+		const a = await t.decide(
+			{ state: '{}', vars, facts: {}, choices },
+			model({ Thesis: 0.8, Flat: 0.1, None: 0.1 }, asked)
+		);
+		const project = asked[1].find((x) => x.name === 'Project');
+		expect(asked[0].map((x) => x.name)).not.toContain('Project');
+		expect(project?.type === 'choice' && project.choices).toEqual([
+			{ value: 'Thesis', description: 'Group: Uni' },
+			{ value: 'Flat' },
+			{ value: 'None' }
+		]);
+		expect(t.summary(a, {}, at).project).toBe('Thesis');
+		expect(
+			t.summary({ ...a, Project: { Thesis: 0.6, Flat: 0.3, None: 0.1 } }, {}, at).project
+		).toBe(null);
+		expect(t.summary({ ...a, Project: { Thesis: 0.05, None: 0.95 } }, {}, at).project).toBe(null);
+		// no projects to choose from: not asked
+		const without: t.ApiQuestion[][] = [];
+		await t.decide({ state: '{}', vars, facts: {} }, model({}, without));
+		expect(without.flat().map((x) => x.name)).not.toContain('Project');
+		expect(t.nextQuestions({}, {}, choices)).not.toContain('Project');
+	});
+
+	test('server: the options are the projects with their group (a name twice gets it added)', async () => {
+		const tr = nodemailer.createTransport({ streamTransport: true, buffer: true });
+		const raw = (await tr.sendMail({ from: 'erika@uni.example', to: 'me@uni.example', text: 'x' }))
+			.message as Buffer;
+		const p = await PostalMime.parse(raw);
+		const row = {
+			msgid: 'm1',
+			date: at,
+			from_name: 'Erika',
+			from_addr: 'erika@uni.example',
+			subject: 'Draft'
+		};
+		const c = { now: new Date(at), me: new Set(['me@uni.example']) };
+		const prep = tri.prepare(p, row, {
+			...c,
+			projects: [
+				{ id: 'a', name: 'Thesis', group: 'Uni' },
+				{ id: 'b', name: 'Thesis', group: 'Work' },
+				{ id: 'c', name: 'Flat' }
+			]
+		});
+		expect(prep.item.choices?.Project.map((i) => i.v)).toEqual([
+			'Thesis',
+			'Thesis (Work)',
+			'Flat',
+			'None'
+		]);
+		expect(prep.projects).toEqual({ Thesis: 'a', 'Thesis (Work)': 'b', Flat: 'c' });
+		expect(tri.prepare(p, row, c).item.choices).toBeUndefined();
+	});
+
+	test('server: a sure answer stores the project, and the thread carries it', async () => {
+		const own = 'me@proj.example';
+		db.put('mail_accounts', { id: 'tri2', name: 'Proj', address: own, type: 'imap' });
+		db.put('projects', { id: 'pThesis', name: 'Thesis', group: 'Uni' });
+		db.put('projects', { id: 'pRuled', name: 'Club', senders: ['@club.example'] });
+		store.ensureDir('tri2');
+		const date = new Date(Date.now() - 3_600_000).toISOString();
+		const tr = nodemailer.createTransport({ streamTransport: true, buffer: true });
+		for (const [uid, from, thread] of [
+			[1, 'prof@uni.example', 'PT1'],
+			[2, 'board@club.example', 'PT2']
+		] as const) {
+			const msgid = `<p${uid}@proj>`;
+			store.insert([
+				{
+					account: 'tri2',
+					folder: 'inbox',
+					uid,
+					msgid,
+					thread,
+					date,
+					from_name: 'X',
+					from_addr: from,
+					to_json: JSON.stringify([{ name: '', address: own }]),
+					subject: 'Chapter 2',
+					snippet: '',
+					seen: false,
+					flagged: false,
+					attach: false,
+					invite: false,
+					tpart: null
+				}
+			]);
+			const raw = await tr.sendMail({
+				from,
+				to: own,
+				subject: 'Chapter 2',
+				text: 'x',
+				messageId: msgid
+			});
+			writeFileSync(store.emlPath('tri2', msgid), raw.message as Buffer);
+			store.setBody('tri2', msgid, { snippet: '', text: 'x', attach: false, invite: false });
+		}
+		const items = (await tri.pending(20)).filter((i) => i.msgid.endsWith('@proj>'));
+		const one = items.find((i) => i.msgid === '<p1@proj>')!;
+		// a sender rule decides the second one: no question
+		expect(items.find((i) => i.msgid === '<p2@proj>')?.choices).toBeUndefined();
+		expect(one.choices?.Project.map((i) => i.v)).toEqual(['Club', 'Thesis', 'None']);
+		const answers = {
+			Phishing: 0.01,
+			Spam: 0.01,
+			Category: pick('Category', 'Work'),
+			Relevance: level('Relevance', 3),
+			Project: { Thesis: 0.9, Club: 0.05, None: 0.05 }
+		};
+		expect(
+			tri.save({
+				msgid: '<p1@proj>',
+				model: 'm',
+				version: t.VERSION,
+				answers: { ...answers, Project: { Nope: 1 } }
+			})
+		).rejects.toMatchObject({ status: 400 });
+		expect(
+			(await tri.save({ msgid: '<p1@proj>', model: 'm', version: t.VERSION, answers })).project
+		).toBe('Thesis');
+		const row = store.threads({ view: 'inbox' }, ['tri2']).find((r) => r.thread === 'PT1');
+		expect(row?.project).toBe('pThesis');
+		expect(store.threadInfo('PT1')?.project).toBe('pThesis');
+		expect(store.unreadInbox(['tri2']).find((r) => r.thread === 'PT1')?.project).toBe('pThesis');
+	});
+
+	test("the triage's project comes after the hand, the account and the sender rules", async () => {
+		const { threadProject } = await import('../src/modules/mail/mail.ts');
+		const ctx = {
+			threads: {},
+			accounts: {},
+			projects: [{ id: 'a' }, { id: 'b', senders: ['@x.example'] }, { id: 'z', archived: true }]
+		};
+		const th = { thread: 't', account: 'acc', senders: ['erika@uni.example'] };
+		expect(threadProject({ ...th, project: 'a' }, ctx)).toBe('a');
+		expect(threadProject({ ...th, senders: ['bob@x.example'], project: 'a' }, ctx)).toBe('b');
+		expect(threadProject({ ...th, project: 'z' }, ctx)).toBe(null);
+		expect(threadProject({ ...th, project: 'gone' }, ctx)).toBe(null);
+		expect(
+			threadProject({ ...th, project: 'a' }, { ...ctx, threads: { t: { projectId: 'b' } } })
+		).toBe('b');
+	});
 });

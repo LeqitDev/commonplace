@@ -241,5 +241,11 @@
 		"name": "One-time code",
 		"instructions": "Does the email contain a one-time code, a verification or magic-login link, or a password-reset link?",
 		"items": []
+	},
+	{
+		"type": "choice",
+		"name": "Project",
+		"instructions": "Which of the user's projects is this email about? Choose a project only if the email clearly belongs to it, otherwise None.",
+		"items": []
 	}
 ]

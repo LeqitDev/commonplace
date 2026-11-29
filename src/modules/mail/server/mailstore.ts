@@ -55,8 +55,8 @@ mdb.run(`CREATE TABLE IF NOT EXISTS triage (
 mdb.run('CREATE INDEX IF NOT EXISTS triage_thread ON triage (thread, date)');
 // 2026-11-25: `bucket` holds the tab (personal/orders/news/ads); the one-time code found in the
 // text, the summary of the optional generative model, and a copy of the hand-corrected answers
-// (the truth is `triage_labels` in commonplace.db)
-for (const col of ['code TEXT', 'summary TEXT', 'labels TEXT'])
+// (the truth is `triage_labels` in commonplace.db); 2026-11-28: the project the model chose (an id)
+for (const col of ['code TEXT', 'summary TEXT', 'labels TEXT', 'project TEXT'])
 	try {
 		mdb.run(`ALTER TABLE triage ADD COLUMN ${col}`);
 	} catch {
@@ -324,6 +324,7 @@ type ThreadSql = {
 	t_code: string | null;
 	t_summary: string | null;
 	t_labels: string | null;
+	t_project: string | null;
 	replied: number;
 	parcel: string | null;
 };
@@ -370,7 +371,9 @@ export function threads(o: ThreadQuery, accounts: string[]): MailThreadRow[] {
 				SELECT agg.*, max(agg.date, coalesce(b.value, '')) AS sort,
 					tri.answers AS t_answers, tri.facts AS t_facts, tri.at AS t_at, tri.date AS t_date,
 					tri.bucket AS t_bucket, tri.code AS t_code, tri.summary AS t_summary,
-					tri.labels AS t_labels
+					tri.labels AS t_labels,
+					(SELECT project FROM triage t WHERE t.thread = agg.thread AND t.project IS NOT NULL
+						ORDER BY t.date DESC LIMIT 1) AS t_project
 				FROM agg LEFT JOIN json_each($back) AS b ON b.key = agg.thread
 					LEFT JOIN tri ON tri.thread = agg.thread AND tri.rn = 1
 				WHERE ${where} ORDER BY sort DESC LIMIT $limit),
@@ -409,6 +412,7 @@ export function threads(o: ThreadQuery, accounts: string[]): MailThreadRow[] {
 		flagged: !!r.flagged,
 		attach: !!r.attach,
 		invite: !!r.invite,
+		...(r.t_project && { project: r.t_project }),
 		...(r.t_answers && {
 			triage: {
 				answers: JSON.parse(r.t_answers),
@@ -425,16 +429,27 @@ export function threads(o: ThreadQuery, accounts: string[]): MailThreadRow[] {
 	}));
 }
 
+/** The project the triage chose for a thread (`msg.thread`): its newest message with one. */
+const TRIAGE_PROJECT = `(SELECT project FROM triage t WHERE t.thread = msg.thread
+	AND t.project IS NOT NULL ORDER BY t.date DESC LIMIT 1)`;
+
 /** Unread conversations in the inbox ("N to triage"), with what decides their project. */
 export function unreadInbox(accounts: string[], off: string[] = []) {
 	if (!accounts.length) return [];
 	return mdb
 		.query<
-			{ thread: string; account: string; senders: string; tab: string | null },
+			{
+				thread: string;
+				account: string;
+				senders: string;
+				tab: string | null;
+				project: string | null;
+			},
 			Record<string, string>
 		>(
 			`SELECT thread, min(account) AS account, group_concat(DISTINCT from_addr) AS senders,
-				(SELECT bucket FROM triage t WHERE t.thread = msg.thread ORDER BY date DESC LIMIT 1) AS tab
+				(SELECT bucket FROM triage t WHERE t.thread = msg.thread ORDER BY date DESC LIMIT 1) AS tab,
+				${TRIAGE_PROJECT} AS project
 			FROM msg
 			WHERE account IN (${accounts.map((_, i) => `$a${i}`).join(',')})
 				AND thread NOT IN (SELECT value FROM json_each($off))
@@ -447,14 +462,18 @@ export function unreadInbox(accounts: string[], off: string[] = []) {
 		.map((r) => ({ ...r, senders: r.senders ? r.senders.split(',') : [] }));
 }
 
-/** The project and focus of a thread need its account and senders (palette hits, notifications). */
+/** The project and focus of a thread need its account, senders and the triage's project (palette
+ *  hits, notifications). */
 export function threadInfo(thread: string) {
 	const r = mdb
-		.query<{ account: string; senders: string } | null, [string]>(
-			'SELECT min(account) AS account, group_concat(DISTINCT from_addr) AS senders FROM msg WHERE thread = ?'
+		.query<{ account: string; senders: string; project: string | null } | null, [string]>(
+			`SELECT min(account) AS account, group_concat(DISTINCT from_addr) AS senders,
+				${TRIAGE_PROJECT} AS project FROM msg WHERE thread = ?`
 		)
 		.get(thread);
-	return r?.account ? { thread, account: r.account, senders: (r.senders ?? '').split(',') } : null;
+	return r?.account
+		? { thread, account: r.account, senders: (r.senders ?? '').split(','), project: r.project }
+		: null;
 }
 
 // ---------------------------------------------------------------- actions (cache first, server later)

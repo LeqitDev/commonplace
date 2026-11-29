@@ -5,6 +5,7 @@ import EventEditor from './EventEditor.svelte';
 import { calendarsTab } from '#lib/components/settings/calendarsTab.ts';
 import CalendarIcon from '@lucide/svelte/icons/calendar';
 import ProjectEvents from './ProjectEvents.svelte';
+import { newEvent, scheduleLine } from './schedule.ts';
 
 export default {
 	id: 'calendar',
@@ -13,6 +14,7 @@ export default {
 		{ label: 'Go to Calendar', run: () => goto('/calendar') },
 		{ label: 'Sync external calendars', run: () => api('/api/feeds/sync', { method: 'POST' }) }
 	],
+	create: [{ label: 'New event', run: newEvent, schedule: scheduleLine }],
 	search: { events: 'Events', feed_event: 'External events' },
 	keys: { 'g c': () => goto('/calendar') },
 	shortcuts: [

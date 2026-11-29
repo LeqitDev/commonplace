@@ -2,7 +2,6 @@
 	import { Calendar, type EventDropInfo } from 'fullcalendar';
 	import dayGrid from 'fullcalendar/daygrid';
 	import timeGrid from 'fullcalendar/timegrid';
-	import multiMonth from 'fullcalendar/multimonth';
 	import interaction, { Draggable } from 'fullcalendar/interaction';
 	import forma from 'fullcalendar/themes/forma';
 	import 'fullcalendar/skeleton.css';
@@ -16,6 +15,7 @@
 	import type { CalEvent, FeedEvent } from '#lib/types.ts';
 	import {
 		addDays,
+		addWeeks,
 		format,
 		getISOWeek,
 		isSameDay,
@@ -67,19 +67,58 @@
 	/** The rolling view starts the day before today. */
 	function goToday() {
 		if (cal?.view.type === ROLLING) cal.gotoDate(yesterday());
+		else if (cal?.view.type === 'month') goMonth(new Date());
 		else cal?.today();
 	}
 	function showView(type: string) {
 		if (!cal) return;
-		const { activeStart, activeEnd } = cal.view;
+		// what is shown now: the weeks on screen in the month view (its range is much longer)
+		const { start, end } =
+			cal.view.type === 'month'
+				? shownWeeks()
+				: {
+						start: cal.view.activeStart,
+						end: cal.view.activeEnd
+					};
 		const now = new Date();
-		if (type === ROLLING && now >= activeStart && now < activeEnd)
-			cal.changeView(type, yesterday());
-		else cal.changeView(type);
+		const inView = now >= start && now < end;
+		const at = inView ? now : cal.view.type === 'month' ? start : cal.getDate();
+		if (type === ROLLING && inView) cal.changeView(type, yesterday());
+		else if (type === 'month') {
+			cal.changeView(type, addWeeks(at, -BEFORE));
+			openWeek(at);
+		} else cal.changeView(type, at);
 	}
-	/** Today's column is lighter, the weekend's a touch lighter than the week. */
-	const dayClass = ({ isToday: today, dow }: { isToday: boolean; dow: number }) =>
-		today ? 'cal-today' : dow === 0 || dow === 6 ? 'cal-wknd' : '';
+	/** ‹ › and j/k: a month in the month view, else FC's step. */
+	function step(dir: 1 | -1) {
+		if (cal?.view.type !== 'month') return dir > 0 ? cal?.next() : cal?.prev();
+		const top = topWeek();
+		const m = top ? monthOf(top.key) : new Date();
+		// the week of the 4th is the month's first (its Thursday falls in the month)
+		goMonth(new Date(m.getFullYear(), m.getMonth() + dir, 4));
+	}
+	/** Today's column is lighter, the weekend's a touch lighter than the week. In the month view the
+	 *  months alternate in ground instead. */
+	const dayClass = ({
+		isToday: today,
+		dow,
+		date,
+		view: v
+	}: {
+		isToday: boolean;
+		dow: number;
+		date: Date;
+		view: { type: string };
+	}) =>
+		v.type === 'month'
+			? date.getMonth() % 2
+				? 'cal-alt'
+				: ''
+			: today
+				? 'cal-today'
+				: dow === 0 || dow === 6
+					? 'cal-wknd'
+					: '';
 	/** In the rolling view the first two days say what they are. */
 	function dayTag(date: Date, type: string) {
 		if (type !== ROLLING) return '';
@@ -149,9 +188,10 @@
 				html: `<div class="ev-line">${mark}${t}<span class="ev-time">${hm(ev.start)}</span></div>`
 			};
 		const time = timeText || `${hm(ev.start)} – ${hm(ev.end)}`;
+		// a block of 80 minutes or more has room for a title of two lines
 		return {
 			html:
-				`<div class="ev-line">${mark}${t}</div>` +
+				`<div class="ev-line${mins >= 80 ? ' ev-2' : ''}">${mark}${t}</div>` +
 				`<div class="ev-time">${time}${p.repeats ? svg('ev-rep', REPEAT) : ''}</div>` +
 				(p.location ? `<div class="ev-time">${esc(p.location)}</div>` : '')
 		};
@@ -193,24 +233,70 @@
 		return v === 'dayGridMonth' ? 'month' : (v ?? 'timeGridWeek');
 	};
 
-	// --- Month view: 12 stacked months. Scrolling near either end shifts the range by a month and
-	// keeps the month under the viewport top in place, so it reads as one endless list.
-	const monthScroller = () =>
-		el.querySelector<HTMLElement>('[role=list]:has(> [role=listitem] > [role=table][data-date])')
-			?.parentElement;
-	/** Topmost visible month and its offset from the scroller top. */
-	function topMonth(s: HTMLElement) {
+	// --- Month view: one continuous list of weeks (the Month board), 26 at a time. Scrolling near
+	// either end shifts the range by four weeks and keeps the week under the viewport top in place,
+	// so it reads as one endless list.
+	/** Weeks shown above the one that is opened. */
+	const BEFORE = 8;
+	const afterRender = (f: () => void) => requestAnimationFrame(() => requestAnimationFrame(f));
+	/** The week rows (`dayRowClass`). */
+	const weekRows = () => [...el.querySelectorAll<HTMLElement>('.cal-week')];
+	const monthScroller = () => {
+		for (let n = weekRows()[0]?.parentElement; n && n !== el; n = n.parentElement)
+			if (/(auto|scroll)/.test(getComputedStyle(n).overflowY)) return n;
+	};
+	const weekKey = (r: HTMLElement) =>
+		r.querySelector<HTMLElement>('[role=cell][data-date]')?.dataset.date;
+	/** Topmost visible week and its offset from the scroller top. */
+	function topWeek() {
+		const s = monthScroller();
+		if (!s) return;
 		const top = s.getBoundingClientRect().top;
-		for (const m of s.querySelectorAll<HTMLElement>('[role=table][data-date]')) {
-			const r = m.getBoundingClientRect();
-			if (r.bottom > top + 40) return { key: m.dataset.date!, off: r.top - top };
+		for (const r of weekRows()) {
+			const b = r.getBoundingClientRect();
+			if (b.bottom > top + 40) return { key: weekKey(r)!, off: b.top - top };
 		}
 	}
-	/** The toolbar title follows the scrolled-to month (FC would show the whole 12-month range). */
+	/** The days of the weeks on screen in the month view. */
+	function shownWeeks() {
+		const s = monthScroller();
+		const top = topWeek();
+		if (!s || !top) return { start: cal!.view.activeStart, end: cal!.view.activeEnd };
+		const bottom = s.getBoundingClientRect().bottom;
+		const last = weekRows()
+			.filter((r) => r.getBoundingClientRect().top < bottom - 40)
+			.pop();
+		const start = new Date(`${top.key}T00:00`);
+		return { start, end: addDays(last ? new Date(`${weekKey(last)}T00:00`) : start, 7) };
+	}
+	/** The month a week belongs to: that of its Thursday. */
+	const monthOf = (key: string) => addDays(new Date(`${key}T00:00`), 3);
+	function scrollToWeek(d: Date, off = 0) {
+		const s = monthScroller();
+		const key = format(d, 'yyyy-MM-dd');
+		const row = weekRows().find((r) => r.querySelector(`[role=cell][data-date="${key}"]`));
+		if (s && row)
+			s.scrollTop += row.getBoundingClientRect().top - s.getBoundingClientRect().top - off;
+		monthTitle();
+	}
+	/** Scroll a date's week to the top once FC has drawn the new range. The redraw scrolls back to
+	 *  the top first, which must not shift the range (`onMonthScroll`). */
+	function openWeek(d: Date) {
+		shifting = true;
+		afterRender(() => {
+			scrollToWeek(d);
+			afterRender(() => (shifting = false));
+		});
+	}
+	/** Open the month view on a date's week (with room to scroll up). */
+	function goMonth(d: Date) {
+		cal?.gotoDate(addWeeks(d, -BEFORE));
+		openWeek(d);
+	}
+	/** The header title follows the scrolled-to month (FC would show the whole range). */
 	function monthTitle() {
-		const s = cal?.view.type === 'month' && monthScroller();
-		const t = s && topMonth(s);
-		if (t) title = format(new Date(`${t.key}-01T00:00`), 'MMMM yyyy');
+		const t = cal?.view.type === 'month' && topWeek();
+		if (t) title = format(monthOf(t.key), 'MMMM yyyy');
 	}
 	let shifting = false;
 	async function onMonthScroll() {
@@ -221,17 +307,16 @@
 		const dir = s.scrollTop < 150 ? -1 : left < 150 ? 1 : 0;
 		if (!dir || shifting) return;
 		shifting = true;
-		const anchor = topMonth(s);
+		const anchor = topWeek();
 		if (dir < 0) cal!.prev();
 		else cal!.next();
-		await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-		const s2 = monthScroller();
-		const m = anchor && s2?.querySelector(`[role=table][data-date="${anchor.key}"]`);
-		if (s2 && m)
-			s2.scrollTop += m.getBoundingClientRect().top - s2.getBoundingClientRect().top - anchor.off;
-		monthTitle();
+		await new Promise((r) => afterRender(() => r(null)));
+		if (anchor) scrollToWeek(new Date(`${anchor.key}T00:00`), anchor.off);
 		shifting = false;
 	}
+	/** Day number in a month cell: "1 Dec" on the first of a month, today in an ink circle. */
+	const monthDay = (date: Date, today: boolean) =>
+		`<span class="md${today ? ' md-today' : ''}${date.getDate() === 1 ? ' md-first' : ''}">${format(date, date.getDate() === 1 ? 'd MMM' : 'd')}</span>`;
 
 	// Clicks FC doesn't handle the way we want, caught on window (capture) so they run before FC's
 	// document listeners and don't start a drag-select / draft:
@@ -440,10 +525,12 @@
 
 	function setup(firstDay: number | undefined) {
 		cal = new Calendar(el, {
-			...(lastDate
-				? { initialDate: lastDate }
-				: savedView() === ROLLING && { initialDate: yesterday() }),
-			plugins: [dayGrid, timeGrid, multiMonth, interaction, forma],
+			...(savedView() === 'month'
+				? { initialDate: addWeeks(lastDate ?? new Date(), -BEFORE) }
+				: lastDate
+					? { initialDate: lastDate }
+					: savedView() === ROLLING && { initialDate: yesterday() }),
+			plugins: [dayGrid, timeGrid, interaction, forma],
 			initialView: savedView(),
 			headerToolbar: false,
 			eventContent: entryContent,
@@ -456,8 +543,21 @@
 			dayCellClass: dayClass,
 			nowIndicatorLineClass: 'cal-now',
 			nowIndicatorDotClass: 'cal-now-dot',
-			slotMinHeight: 28, // 56px per hour, as in the design (with the labels' line height cut)
+			slotMinHeight: 28, // 56px per hour, as in the design
+			// the grid after the ShellCalendar board (layout.css): no frame, hour lines only, the
+			// labels centred on their line, events inset 4px/8px in the lane
+			tableClass: 'cal-table',
+			slotLaneClass: ({ isMinor }) => (isMinor ? 'cal-minor' : ''),
 			slotHeaderClass: 'cal-slot',
+			slotHeaderInnerClass: 'cal-slot-label',
+			allDayHeaderClass: 'cal-allday-h',
+			allDayHeaderInnerClass: 'cal-allday-label',
+			allDayDividerClass: 'cal-allday-div',
+			dayHeaderClass: 'cal-dh',
+			dayHeaderDividerClass: 'cal-dh-div',
+			dayLaneInnerClass: 'cal-lane',
+			dayCellBottomClass: 'cal-cell-bottom',
+			slotHeaderDividerClass: 'cal-gutter-div',
 			dayHeaderContent: ({ date, isToday: today, view: v, text }) =>
 				v.type.startsWith('timeGrid')
 					? {
@@ -467,13 +567,17 @@
 			views: {
 				timeGrid: { dayMaxEventRows: 2 },
 				[ROLLING]: { type: 'timeGrid', duration: { days: 5 }, dateIncrement: { days: 1 } },
-				// stacked months, scrolled vertically (see monthScroll)
+				// one continuous list of weeks, scrolled vertically (see onMonthScroll)
 				month: {
-					type: 'multiMonth',
-					duration: { months: 12 },
-					dateIncrement: { months: 1 },
-					multiMonthMaxColumns: 1,
-					dayMaxEvents: 3
+					type: 'dayGrid',
+					duration: { weeks: 26 },
+					dateIncrement: { weeks: 4 },
+					dateAlignment: 'week',
+					expandRows: false,
+					dayMaxEvents: 3,
+					dayHeaderFormat: { weekday: 'short' },
+					dayCellTopContent: ({ date, isToday: today }) => ({ html: monthDay(date, today) }),
+					dayRowClass: 'cal-week'
 				}
 			},
 			height: '100%',
@@ -609,6 +713,7 @@
 			}
 		});
 		cal.render();
+		if (cal.view.type === 'month') openWeek(lastDate ?? new Date());
 		el.addEventListener('scroll', onMonthScroll, true);
 		el.addEventListener('pointermove', onTaskHover);
 		el.addEventListener('pointerleave', onTaskHover);
@@ -621,8 +726,8 @@
 		const keys = bindKeys({
 			t: goToday,
 			...Object.fromEntries(views.map((v) => [v.key, () => showView(v.type)])),
-			j: () => cal!.next(),
-			k: () => cal!.prev()
+			j: () => step(1),
+			k: () => step(-1)
 		});
 		return () => {
 			keys();
@@ -635,7 +740,9 @@
 			el.removeEventListener('scroll', onGhost, true);
 			for (const t of ['pointerdown', 'mousedown', 'click'])
 				window.removeEventListener(t, onCapture, true);
-			lastDate = cal?.getDate();
+			// the month view keeps the week at its top (its range starts weeks earlier)
+			const top = cal?.view.type === 'month' && topWeek();
+			lastDate = top ? new Date(`${top.key}T00:00`) : cal?.getDate();
 			cal?.destroy();
 		};
 	}
@@ -659,7 +766,8 @@
 
 	$effect(() => {
 		if (ui.calendarDate && cal) {
-			cal.gotoDate(ui.calendarDate);
+			if (cal.view.type === 'month') goMonth(new Date(ui.calendarDate));
+			else cal.gotoDate(ui.calendarDate);
 			ui.calendarDate = null;
 		}
 	});
@@ -694,7 +802,7 @@
 				variant="ghost"
 				aria-label="Previous"
 				title="Previous (k)"
-				onclick={() => cal?.prev()}><ChevronLeft /></Button
+				onclick={() => step(-1)}><ChevronLeft /></Button
 			>
 			<Button variant="ghost" size="sm" class="px-2.5" title="Today (t)" onclick={goToday}
 				>Today</Button
@@ -704,7 +812,7 @@
 				variant="ghost"
 				aria-label="Next"
 				title="Next (j)"
-				onclick={() => cal?.next()}><ChevronRight /></Button
+				onclick={() => step(1)}><ChevronRight /></Button
 			>
 		</div>
 		<h1 class="ml-1.5 text-[17px] font-semibold tracking-tight">{title}</h1>

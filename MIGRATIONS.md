@@ -2,6 +2,18 @@
 
 Newest first. Each entry says what changed, whether existing data keeps working, and what to do when upgrading.
 
+## 2026-11-28: Notes attached to events, projects in mail triage, continuous month view
+
+**No action needed; mail of the last two weeks is triaged again by itself, once.**
+
+- **Note doc**: new optional field `event` (`{ id, at? }`), written by "Attach note" in the event panel. `at` is the occurrence's local start, set only for an occurrence of a recurring event or of a further time. Notes without it are unchanged. The link lives on the note, so events and their CalDAV resources don't change. An older version ignores the field, and the note stays an ordinary note.
+- **Question set**: new choice question `Project`, whose options are filled in per mail (the projects that aren't archived, with their group, plus "None"). Because the set changed, `VERSION` changed too, so a browser with the model asks again about the 14-day window (as after "Run again"). The question is left out when the conversation's project is already decided by hand, by the account or by a sender rule.
+- **mail.db** (a cache): table `triage` gets the column `project` (a project id), added on startup. It is filled only when the model is at least 70% sure. A conversation takes the project of its newest message that has one, and only when nothing else decides its project (`threadProject()`: by hand → account → sender rule → triage). Deleting mail.db still only costs a resync.
+- **API**: mail thread rows (`GET /api/mail`) may carry `project`. The triage summary returned by `POST /api/mail/triage` has `project` (the option's name). Triage status responses have `summarised`.
+- **Run again** (Settings › Mail › Triage, one per model): `DELETE /api/mail/triage` no longer deletes the window's triage rows. It marks them outdated (`version = ''`), so tabs and summaries stay until each mail is answered again. `DELETE /api/mail/triage?what=summaries` clears only the summary model's sentences. Answers asked again now keep a mail's summary: they update the row instead of replacing it.
+- **Browser**: `localStorage.calView = 'month'` is now one continuous list of weeks instead of 12 stacked months. The key and value stay the same.
+- **Code**: palette `create` entries can have `schedule` (the "Schedule" group). New module extension point `eventActions`. New core `src/lib/when.ts` (natural-language dates).
+
 ## 2026-11-28: External calendars can be copied to CalDAV
 
 **No action needed.** Nothing changes until a feed is switched on.

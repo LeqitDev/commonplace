@@ -7,6 +7,7 @@ import Templates from './Templates.svelte';
 import FileText from '@lucide/svelte/icons/file-text';
 import NotebookPen from '@lucide/svelte/icons/notebook-pen';
 import ProjectNotes from './ProjectNotes.svelte';
+import EventNote from './EventNote.svelte';
 
 export default {
 	id: 'notes',
@@ -44,5 +45,6 @@ export default {
 		}
 	],
 	projectSections: [{ order: 10, column: 2, component: ProjectNotes }],
+	eventActions: [EventNote],
 	services: { openDailyNote }
 } satisfies ClientModule;

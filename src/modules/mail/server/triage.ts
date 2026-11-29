@@ -14,18 +14,21 @@ import { enabledAccounts, inviteOf, isPicture, mdTable, parseMessage, triaged } 
 import { parcelsOf, parcelsOn, track } from './parcels.ts';
 import {
 	BY_NAME,
+	NO_PROJECT,
 	VERSION,
 	factLines,
 	isTab,
 	summary,
 	type Answers,
+	type Choices,
 	type Facts,
 	type History,
 	type Item,
 	type Labels,
 	type Tab
 } from '#modules/mail/triage/triage.ts';
-import type { MailAccount, Settings } from '#lib/types.ts';
+import type { MailAccount, MailThread, Project, Settings } from '#lib/types.ts';
+import { senderMatches } from '#modules/mail/mail.ts';
 
 /** Inbox mail of the last two weeks is triaged. */
 export const WINDOW_DAYS = 14;
@@ -427,6 +430,8 @@ export interface Context {
 	thread?: { count: number; before: (Person & { ours: boolean }) | null };
 	/** Earlier mail with the sender (default: the mail cache's). */
 	history?: History;
+	/** The projects the model may sort it into (none: the question isn't asked). */
+	projects?: Pick<Project, 'id' | 'name' | 'group'>[];
 }
 export interface Prepared {
 	item: Item;
@@ -434,6 +439,8 @@ export interface Prepared {
 	code: string | null;
 	/** DHL tracking numbers found in it. */
 	parcels: string[];
+	/** `Project` option → project id. */
+	projects: Record<string, string>;
 }
 type Head = { msgid: string; date: string; from_name: string; from_addr: string; subject: string };
 
@@ -486,11 +493,35 @@ export function prepare(p: Parsed, row: Head, c: Context): Prepared {
 		}
 	};
 	const text = `${row.subject}\n${body.body}`;
+	const { choices, projects } = projectChoices(c.projects ?? []);
 	return {
-		item: { msgid: row.msgid, state: JSON.stringify(state), vars, facts },
+		item: {
+			msgid: row.msgid,
+			state: JSON.stringify(state),
+			vars,
+			facts,
+			...(choices && { choices })
+		},
 		code: codeOf(text),
-		parcels: trackingOf(text, row.from_addr, body.links)
+		parcels: trackingOf(text, row.from_addr, body.links),
+		projects
 	};
+}
+
+/** The options of `Project`: the projects by name (with their group, so the model knows more of
+ *  them; a name that comes twice gets the group added), and "None". */
+function projectChoices(ps: NonNullable<Context['projects']>) {
+	const projects: Record<string, string> = {};
+	if (!ps.length) return { projects };
+	const items: Choices[string] = [];
+	for (const p of ps) {
+		let v = p.name.trim() || 'Untitled';
+		if (v in projects || v === NO_PROJECT) v = `${v} (${p.group || items.length + 1})`;
+		projects[v] = p.id;
+		items.push({ v, d: p.group ? `Group: ${p.group}` : '' });
+	}
+	items.push({ v: NO_PROJECT, d: 'Not clearly about any of these projects' });
+	return { choices: { Project: items } as Choices, projects };
 }
 
 /** A message of the cache, prepared with what the cache knows (accounts, thread, history). */
@@ -503,6 +534,14 @@ export async function prepareRow(row: store.MsgRow, now = new Date()): Promise<P
 	const msgs = [...new Map(rows.map((r) => [r.msgid, r])).values()];
 	const i = msgs.findIndex((r) => r.msgid === row.msgid);
 	const b = i > 0 ? msgs[i - 1] : null;
+	// the project is only asked for when nothing else decides it (by hand, the account, a sender rule)
+	const projects = (list('projects') as unknown as Project[])
+		.filter((x) => !x.archived)
+		.sort((x, y) => x.name.localeCompare(y.name));
+	const decided =
+		!!(get('mail_threads', row.thread) as MailThread | null)?.projectId ||
+		(acc?.assign === 'project' && !!acc.projectId) ||
+		projects.some((x) => x.senders?.some((r) => senderMatches(r, row.from_addr)));
 	return prepare(p, row, {
 		now,
 		account: acc && { name: acc.name, address: acc.address },
@@ -515,7 +554,8 @@ export async function prepareRow(row: store.MsgRow, now = new Date()): Promise<P
 				address: b.from_addr,
 				ours: me.has(b.from_addr.toLowerCase())
 			}
-		}
+		},
+		projects: decided ? [] : projects
 	});
 }
 
@@ -593,6 +633,11 @@ export function status() {
 			$version: VERSION,
 			$since: since()
 		}),
+		/** Those the summary model has written about (`''`, nothing to say, counts). */
+		summarised: n(
+			'SELECT count(*) AS n FROM triage WHERE version = $version AND date >= $since AND summary IS NOT NULL',
+			{ $version: VERSION, $since: since() }
+		),
 		labels: db.query<{ n: number }, []>('SELECT count(*) AS n FROM triage_labels').get()?.n ?? 0
 	};
 }
@@ -604,13 +649,14 @@ const rowOf = (msgid: string) =>
 		)
 		.get(msgid);
 
-/** Answers must name questions of the set and be probabilities. */
-function checkAnswers(a: unknown): Answers {
+/** Answers must name questions of the set and be probabilities (`c`: this mail's own options). */
+function checkAnswers(a: unknown, c: Choices = {}): Answers {
 	if (!a || typeof a !== 'object' || Array.isArray(a)) error(400, 'answers must be an object');
 	const ok = (p: unknown) => typeof p === 'number' && p >= 0 && p <= 1;
 	for (const [k, v] of Object.entries(a)) {
 		const q = BY_NAME[k];
 		if (!q) error(400, `Unknown question: ${k}`);
+		const items = c[k] ?? q.items;
 		const good =
 			q.type === 'predicate'
 				? ok(v)
@@ -618,7 +664,7 @@ function checkAnswers(a: unknown): Answers {
 					? Array.isArray(v) && v.length === q.items.length && v.every(ok)
 					: !!v &&
 						typeof v === 'object' &&
-						Object.entries(v).every(([o, p]) => q.items.some((i) => i.v === o) && ok(p));
+						Object.entries(v).every(([o, p]) => items.some((i) => i.v === o) && ok(p));
 		if (!good) error(400, `Bad answer to ${k}`);
 	}
 	return a as Answers;
@@ -643,18 +689,24 @@ export async function save(b: {
 }) {
 	if (typeof b.msgid !== 'string') error(400, 'msgid missing');
 	if (b.version !== VERSION) error(409, 'The question set changed: reload the page');
-	const answers = checkAnswers(b.answers);
 	const row = rowOf(b.msgid);
 	if (!row) error(404, 'No such message');
 	const prep = leases.get(b.msgid)?.prep ?? (await prepareRow(row));
 	const { item } = prep;
+	const answers = checkAnswers(b.answers, item.choices);
 	const at = new Date().toISOString();
 	const labels = labelsOf(b.msgid);
 	const s = summary(answers, item.facts, at, { labels, rule: ruleOf(row.from_addr) });
 	store.mdb
 		.query(
-			`INSERT OR REPLACE INTO triage (msgid, thread, date, version, model, at, state, facts, answers, bucket, due, importance, code, labels)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+			// asked again (a new question set, "Run again"): the summary model's sentence stays
+			`INSERT INTO triage (msgid, thread, date, version, model, at, state, facts, answers, bucket, due, importance, code, labels, project)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (msgid) DO UPDATE SET thread = excluded.thread, date = excluded.date,
+				version = excluded.version, model = excluded.model, at = excluded.at, state = excluded.state,
+				facts = excluded.facts, answers = excluded.answers, bucket = excluded.bucket, due = excluded.due,
+				importance = excluded.importance, code = excluded.code, labels = excluded.labels,
+				project = excluded.project`
 		)
 		.run(
 			b.msgid,
@@ -670,7 +722,8 @@ export async function save(b: {
 			s.due,
 			s.importance,
 			s.code ? prep.code : null,
-			Object.keys(labels).length ? JSON.stringify(labels) : null
+			Object.keys(labels).length ? JSON.stringify(labels) : null,
+			(s.project && prep.projects[s.project]) || null
 		);
 	if (s.tab === 'orders' && prep.parcels.length) track(prep.parcels, row.thread, b.msgid);
 	leases.delete(b.msgid);
@@ -712,10 +765,16 @@ export function saveSummary(b: { msgid?: unknown; summary?: unknown }) {
 	return { ok: true };
 }
 
-/** "Run again": the window's answers go; the browser asks the model anew. */
-export function clear() {
-	store.mdb.query('DELETE FROM triage WHERE date >= ?').run(since());
-	leases.clear();
+/** "Run again" for one of the two models. `decisions`: the window's answers are outdated, so the
+ *  browser asks the decision model anew (tabs and summaries stay until each one is answered again).
+ *  `summaries`: the summary model's sentences go and are written anew. */
+export function clear(what: 'decisions' | 'summaries' = 'decisions') {
+	if (what === 'summaries')
+		store.mdb.query('UPDATE triage SET summary = NULL WHERE date >= ?').run(since());
+	else {
+		store.mdb.query("UPDATE triage SET version = '' WHERE date >= ?").run(since());
+		leases.clear();
+	}
 	triaged();
 }
 

@@ -165,7 +165,7 @@
 .ev .ev-line {
 	display: flex;
 	align-items: center;
-	gap: 6px;
+	gap: 7px;
 	min-width: 0;
 	white-space: nowrap;
 	font-weight: 500;
@@ -240,7 +240,29 @@
 }
 /* timed blocks with a time line have room to breathe */
 .cal .ev:not(.task-bg):has(.ev-time) > div:not(:empty) {
-	padding: 6px 9px;
+	padding: 7px 10px;
+}
+/* blocks: the mark on the first line of the title, the time under the title (past the mark) */
+.cal .ev > div > .ev-line:not(.ev-row) {
+	align-items: flex-start;
+	line-height: 1.3;
+}
+.cal .ev > div > .ev-line:not(.ev-row) > .ev-mark {
+	margin-top: 5px;
+}
+.cal .ev > div > .ev-line:not(.ev-row) > .ev-flag {
+	margin-top: 2px;
+}
+.cal .ev:has(> div > .ev-line > :is(.ev-mark, .ev-flag)) > div > div.ev-time {
+	margin-top: 2px;
+	padding-left: 14px;
+}
+.cal .ev .ev-2 .ev-tt {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	white-space: normal;
+	overflow-wrap: anywhere;
 }
 /* month view: timed entries are list items, a plain line (forma's own dot is the empty first div) */
 .cal .ev > div:first-child:empty {
@@ -260,13 +282,10 @@
 	font-size: 11.5px;
 	font-weight: 400;
 }
-.cal [role='table'][data-date] > div[id] > div {
-	font-size: 13px;
-	font-weight: 600;
-}
 .cal .ev.ev-feed:not(.task-bg) {
 	background: var(--background) !important;
-	box-shadow: inset 0 0 0 1px var(--line2);
+	--ev-edge: inset 0 0 0 1px var(--line2);
+	box-shadow: var(--ev-edge);
 }
 /* "Soft outline": a faint wash of the colour fading from top to bottom inside a muted edge (feeds
    at two thirds of it, on the page colour). Uncoloured entries stay plain grey. */
@@ -278,7 +297,8 @@
 			color-mix(in srgb, var(--fc-event-color) 3%, transparent)
 		),
 		var(--ev) !important;
-	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fc-event-color) 13%, transparent);
+	--ev-edge: inset 0 0 0 1px color-mix(in srgb, var(--fc-event-color) 13%, transparent);
+	box-shadow: var(--ev-edge);
 }
 .cal .ev.ev-feed:not(.ev-nc, .task-bg, .tentative) {
 	background:
@@ -295,19 +315,22 @@
 		var(--ev) 0 5px,
 		var(--background) 5px 10px
 	) !important;
-	box-shadow: inset 0 0 0 1px var(--line2);
+	--ev-edge: inset 0 0 0 1px var(--line2);
+	box-shadow: var(--ev-edge);
 	outline: 1px dashed var(--line2);
 	outline-offset: -1px;
 }
 .cal .ev.ev-feed.tentative:not(.task-bg) {
+	--ev-edge: 0 0 0 0 transparent;
 	box-shadow: none;
 	outline: 1px dashed var(--line2);
 	outline-offset: -1px;
 }
 .cal .ev.ev-draft:not(.task-bg) {
 	background: var(--background) !important;
+	--ev-edge: inset 0 0 0 1.5px var(--foreground);
 	box-shadow:
-		inset 0 0 0 1.5px var(--foreground),
+		var(--ev-edge),
 		0 4px 14px rgb(0 0 0 / 0.12);
 }
 .cal .ev.ev-draft .ev-tt {
@@ -336,8 +359,8 @@
 	border-radius: 6px;
 	background: transparent !important;
 	color: var(--muted-foreground);
-	padding: 4px 8px;
-	margin: 1px 3px;
+	padding: 7px 10px;
+	margin: 1px 8px 2px 5px;
 }
 .cal .task-bg .ev-line {
 	font-weight: 400;
@@ -408,18 +431,107 @@
 .cal .dh {
 	display: flex;
 	align-items: center;
-	padding: 6px 2px;
+	gap: 8px;
+	padding: 0 4px;
+	font-size: 13px;
 }
 .cal .cal-today {
 	background-color: var(--panel);
 }
-/* the hour labels: their inherited line height and margins would make every half hour 33px tall */
-.cal .cal-slot,
-.cal .cal-slot * {
+/* ---- the time grid after the ShellCalendar board (hooks: the *Class options in Calendar.svelte) ----
+   no frame; hour lines in the lanes only; small muted labels centred on their line */
+.cal:not(.cal-month) .cal-table {
+	border: 0;
+	border-radius: 0;
+}
+.cal .cal-minor {
+	border-top-color: transparent !important;
+}
+.cal .cal-slot {
+	border-top-color: transparent;
 	line-height: 14px;
 }
-.cal .cal-slot * {
-	margin-block: 4px 0;
+/* the cells' padding is forced to 0 (skeleton.css), so the label carries the spacing; its width
+   makes the gutter 56px */
+.cal .cal-slot-label {
+	box-sizing: content-box;
+	min-width: 46px;
+	margin: 0 10px 0 0;
+	text-align: right;
+	color: var(--muted-foreground);
+	font-size: 11px;
+	line-height: 14px;
+	font-variant-numeric: tabular-nums;
+	translate: 0 -50%;
+}
+/* room above midnight, so the first label (centred on its line) isn't cut off; the content of the
+   time grid's scroller holds the row of lanes (the scroller's own padding is forced to 0) */
+.cal div:has(> [role='row'] .cal-lane) {
+	margin-top: 10px;
+}
+/* day headers: no separators (also not the gutter's) */
+.cal [role='row']:has([role='columnheader']) > .cal-gutter-div {
+	border-color: transparent;
+}
+.cal:not(.cal-month) .cal-dh {
+	height: 52px;
+	border-inline-start-color: transparent;
+}
+/* the all-day row: label top right, a stronger line below */
+.cal .cal-allday-h {
+	align-items: flex-start;
+}
+.cal .cal-allday-label {
+	margin: 11px 10px 0 0;
+	color: var(--muted-foreground);
+	font-size: 11px;
+	line-height: 14px;
+}
+.cal .cal-allday-div {
+	border-color: var(--line2);
+}
+.cal:not(.cal-month) .cal-cell-bottom {
+	height: 9px; /* the row is 38px high with one entry */
+	min-height: 0;
+}
+.cal [role='row']:has(.cal-allday-h) .ev:not(.task-bg) {
+	min-height: 26px;
+	border-radius: 7px !important;
+}
+.cal [role='row']:has(.cal-allday-h) .ev:not(.task-bg) > div:not(:empty) {
+	display: flex;
+	align-items: center;
+	padding: 0 8px;
+	font-size: 13px;
+}
+/* events sit 4px from the column's left line and 8px from the right one */
+.cal .cal-lane {
+	margin-inline: 4px 8px;
+}
+/* overlaps (FC's inline z-index = stack depth + 1): the event behind keeps the full width, the
+   one in front is indented to 30% and ringed in the column's colour */
+.cal [role='cell'][data-date] {
+	--col: var(--background);
+}
+.cal .cal-wknd {
+	--col: var(--wknd);
+}
+.cal .cal-today {
+	--col: var(--panel);
+}
+.cal .cal-lane > [role='listitem'] {
+	margin-inline-end: 0 !important;
+}
+.cal .cal-lane > [role='listitem'][style*='z-index: 2;'] {
+	inset-inline-start: 30% !important;
+}
+.cal .cal-lane > [role='listitem'][style*='z-index: 3;'] {
+	inset-inline-start: 50% !important;
+}
+.cal .cal-lane > [role='listitem']:not([style*='z-index: 1;']) .ev {
+	box-shadow:
+		var(--ev-edge, 0 0 0 0 transparent),
+		0 0 0 2px var(--col) !important;
 }
 .cal .cal-wknd {
 	background-color: var(--wknd);
@@ -434,7 +546,6 @@
 	border-color: var(--foreground);
 }
 .cal .dh-tag {
-	margin-left: 8px;
 	color: var(--muted-foreground);
 	font-size: 11.5px;
 	font-weight: 400;
@@ -450,7 +561,6 @@
 	font-weight: 400;
 }
 .cal .dh-n {
-	margin-left: 6px;
 	font-size: 17px;
 	font-weight: 500;
 }
@@ -462,17 +572,89 @@
 	border-radius: 50%;
 	background: var(--primary);
 	color: var(--primary-foreground);
-	font-size: 15px;
+}
+/* ---- the month view after the Month board: one list of weeks, the months alternating in ground ---- */
+.cal-month .cal-table {
+	border: 0;
+	border-radius: 0;
+}
+.cal-month [role='columnheader'] {
+	height: 32px;
+	border-inline-start-color: transparent;
+}
+.cal-month .dh-m {
+	padding-left: 2px;
+}
+.cal-month .cal-dh-div {
+	border-color: var(--line2);
+}
+/* FC sizes the rows to fill the height (an inline flex-basis); here they grow with their entries */
+.cal-month .cal-week {
+	flex-basis: auto !important;
+	min-height: 115px;
+}
+.cal-month .cal-alt {
+	background-color: var(--panel);
+}
+/* FC v7 classes are hashed, so these hook into roles/data attributes. The whole top strip of a day
+   cell opens that day (handled in Calendar.svelte). */
+.cal-month [role='cell'][data-date] > [role='presentation']:first-child {
+	display: flex;
+	align-items: center;
+	height: 30px;
+	cursor: pointer;
+}
+.cal-month [role='cell'][data-date] > [role='presentation']:first-child:hover .md {
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+.cal-month .md {
+	padding: 0 2px;
+	font-size: 13px;
+	font-weight: 400;
+	font-variant-numeric: tabular-nums;
+}
+.cal-month .md-first {
 	font-weight: 600;
 }
-/* FC v7 classes are hashed, so these hook into roles/data attributes.
-   Month view: the whole top strip of a day cell opens that day (handled in Calendar.svelte). */
-.cal-month [role='cell'][data-date] > [role='presentation']:first-child {
-	cursor: pointer;
-	border-radius: calc(var(--radius) - 4px);
+.cal-month .md.md-today {
+	display: inline-grid;
+	place-items: center;
+	min-width: 24px;
+	height: 24px;
+	padding: 0 4px;
+	box-sizing: border-box;
+	border-radius: 12px;
+	background: var(--primary);
+	color: var(--primary-foreground);
+	font-weight: 600;
 }
-.cal-month [role='cell'][data-date] > [role='presentation']:first-child:hover {
-	background: var(--accent);
+/* entries: all-day ones a grey pill, timed ones a plain line (dot, time, title), both 22px */
+.cal-month .ev {
+	min-height: 22px;
+	border-radius: 6px !important;
+}
+.cal-month .ev > div:not(:empty) {
+	display: flex;
+	align-items: center;
+	min-height: 22px;
+	padding: 0 7px !important;
+}
+.cal-month .ev .ev-line {
+	gap: 6px;
+}
+.cal-month .ev:is(.ev-event, .ev-draft):not(:has(.ev-time)) .ev-tt {
+	font-weight: 500;
+}
+.cal-month .ev .ev-line:has(.ev-time) {
+	font-weight: 400;
+}
+.cal-month .ev:has(> div:first-child:empty) {
+	box-shadow: none !important;
+}
+.cal-month .ev.tentative {
+	outline: 1px dashed var(--line2);
+	outline-offset: -1px;
 }
 /* confirm/prompt dialogs open on top of sheets (both are z-50 in shadcn; DOM order would decide) */
 [data-slot='alert-dialog-overlay'],

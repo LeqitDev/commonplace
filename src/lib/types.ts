@@ -117,6 +117,15 @@ export interface Note extends Base {
 	cardTemplate?: string; // deck only: overrides Settings.cardTemplate when non-empty
 	tags?: string[];
 	mail?: MailLink | null;
+	/** The event it was attached to ("Attach note" in the event panel). */
+	event?: NoteEvent | null;
+}
+
+/** An event a note belongs to: `at` is the occurrence's local start ('YYYY-MM-DDTHH:mm:ss', or the
+ *  day for all-day events) for a recurring event or one of its further times, else absent. */
+export interface NoteEvent {
+	id: string;
+	at?: string;
 }
 
 export interface CanvasElement {
@@ -240,6 +249,8 @@ export interface MailThreadRow {
 	flagged: boolean;
 	attach: boolean;
 	invite: boolean;
+	/** The project the triage chose (its newest message with one); used after the rules. */
+	project?: string;
 	/** What the decision model said about its newest triaged message (`src/lib/triage.ts`). */
 	triage?: {
 		answers: import('#modules/mail/triage/triage.ts').Answers;

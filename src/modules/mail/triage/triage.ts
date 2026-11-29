@@ -15,6 +15,13 @@ export interface Question {
 	items: { v: string; d: string }[];
 }
 export const QUESTIONS = RAW as Question[];
+/** Options that differ per mail (the user's projects for `Project`, whose own list is empty). */
+export type Choices = Record<string, Question['items']>;
+/** The "none of them" option of `Project`. */
+export const NO_PROJECT = 'None';
+/** A question with the options of this mail (dynamic ones have none of their own). */
+const withChoices = (q: Question, c?: Choices): Question =>
+	c?.[q.name]?.length ? { ...q, items: c[q.name] } : q;
 export const BY_NAME: Record<string, Question> = Object.fromEntries(
 	QUESTIONS.map((q) => [q.name, q])
 );
@@ -44,7 +51,9 @@ export const T = {
 	/** Ads for likely spam. */
 	adsSpam: 0.8,
 	code: 0.5,
-	followUp: 0.5
+	followUp: 0.5,
+	/** A project only when the model is sure (it sorts the conversation). */
+	project: 0.7
 };
 
 // ---------------------------------------------------------------- requests
@@ -306,13 +315,15 @@ const stops = (a: Answers, f: Facts) =>
 	(yes(a, 'Spam') ?? 0) >= T.stopSpam ||
 	pOf(a, 'Category', 'Newsletter/News', 'Advertisement') >= T.stopBulk;
 
-/** Every question that should be asked, given what is known so far. */
-function wanted(a: Answers, f: Facts): string[] {
+/** Every question that should be asked, given what is known so far. `c`: the mail's own options
+ *  (`Project` is asked with the second round when there are projects to choose from). */
+function wanted(a: Answers, f: Facts, c: Choices = {}): string[] {
 	const w = STAGE1.filter((n) => BY_NAME[n]);
 	if (!asked(a, w) || stops(a, f)) return w;
 	w.push(...STAGE2);
 	if (pOf(a, 'Category', 'Transactions/Orders') >= T.branch) w.push('Transaction type');
 	if (pOf(a, 'Category', 'Notification/Account') >= T.branch) w.push('One-time code');
+	if (c.Project?.length) w.push('Project');
 	if (!asked(a, STAGE2)) return w.filter((n) => BY_NAME[n]);
 	if ((yes(a, 'Action needed?') ?? 0) >= T.action) w.push(...ACTION);
 	if ((yes(a, 'Calendar') ?? 0) >= T.calendar || f.invite) w.push('Event type');
@@ -320,7 +331,8 @@ function wanted(a: Answers, f: Facts): string[] {
 }
 
 /** The questions of the next round; empty when done. */
-export const nextQuestions = (a: Answers, f: Facts) => wanted(a, f).filter((n) => !(n in a));
+export const nextQuestions = (a: Answers, f: Facts, c?: Choices) =>
+	wanted(a, f, c).filter((n) => !(n in a));
 
 // ---------------------------------------------------------------- running it
 
@@ -330,20 +342,25 @@ export interface Item {
 	state: string;
 	vars: Vars;
 	facts: Facts;
+	/** Options of this mail (the projects). */
+	choices?: Choices;
 }
 export type Call = (body: { input: string; questions: ApiQuestion[] }) => Promise<unknown>;
 
 /** Ask the model about one mail, round by round. `all`: every question at once (eval). */
 export async function decide(
-	item: Pick<Item, 'state' | 'vars' | 'facts'>,
+	item: Pick<Item, 'state' | 'vars' | 'facts' | 'choices'>,
 	call: Call,
 	o: { all?: boolean; shuffle?: <X>(items: X[]) => X[] } = {}
 ): Promise<Answers> {
 	const a: Answers = {};
 	for (let round = 0; round < 4; round++) {
-		const names = o.all ? QUESTIONS.map((q) => q.name) : nextQuestions(a, item.facts);
-		if (!names.length) break;
-		const qs = names.map((n) => BY_NAME[n]);
+		const names = o.all ? QUESTIONS.map((q) => q.name) : nextQuestions(a, item.facts, item.choices);
+		// a choice without options (no projects to choose from) isn't asked
+		const qs = names
+			.map((n) => withChoices(BY_NAME[n], item.choices))
+			.filter((q) => q.type !== 'choice' || q.items.length);
+		if (!qs.length) break;
 		const res = await call({ input: item.state, questions: toRequest(qs, item.vars, o.shuffle) });
 		Object.assign(a, readResponse(res, qs));
 		if (o.all) break;
@@ -486,6 +503,8 @@ export interface Summary {
 	spam: number;
 	code: boolean;
 	followUp: boolean;
+	/** The project the model is sure of (an option of `Project`: the server maps it to its id). */
+	project: string | null;
 }
 
 /** What the list, the reader and the tabs make of the answers. `rule`: the tab the user gave the
@@ -523,8 +542,15 @@ export function summary(
 		warn,
 		spam,
 		code: (yes(a, 'One-time code') ?? 0) >= T.code,
-		followUp: (yes(a, 'Follow-up') ?? 0) >= T.followUp
+		followUp: (yes(a, 'Follow-up') ?? 0) >= T.followUp,
+		project: projectOf(a)
 	};
+}
+
+/** The project option the model chose with at least `T.project` (not "None"). */
+function projectOf(a: Answers) {
+	const p = top(a, 'Project');
+	return p && p.value !== NO_PROJECT && p.p >= T.project ? p.value : null;
 }
 
 // ---------------------------------------------------------------- summaries (optional, generative)

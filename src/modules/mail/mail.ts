@@ -57,7 +57,8 @@ export interface MailCtx {
 	>;
 	projects: Pick<Project, 'id' | 'group' | 'archived' | 'senders'>[];
 }
-type ThreadLike = { thread: string; account: string; senders: string[] };
+/** `project`: what the triage chose (`triage.project` of its newest message with one). */
+type ThreadLike = { thread: string; account: string; senders: string[]; project?: string | null };
 
 /** Does a sender rule (address or `@domain`) match an address? */
 export const senderMatches = (rule: string, addr: string) => {
@@ -67,7 +68,8 @@ export const senderMatches = (rule: string, addr: string) => {
 	return !!r && (r.startsWith('@') ? a.endsWith(r) || a.endsWith(`.${r.slice(1)}`) : a === r);
 };
 
-/** The project of a conversation: set by hand, else the account's, else a sender rule. */
+/** The project of a conversation: set by hand, else the account's, else a sender rule, else the one
+ *  the triage chose. */
 export function threadProject(t: ThreadLike, ctx: MailCtx): string | null {
 	const own = ctx.threads[t.thread]?.projectId;
 	if (own) return own;
@@ -76,7 +78,10 @@ export function threadProject(t: ThreadLike, ctx: MailCtx): string | null {
 	const p = ctx.projects.find(
 		(p) => !p.archived && p.senders?.some((r) => t.senders.some((s) => senderMatches(r, s)))
 	);
-	return p?.id ?? null;
+	if (p) return p.id;
+	return (
+		(t.project && ctx.projects.some((x) => x.id === t.project && !x.archived) && t.project) || null
+	);
 }
 
 /** Whether a conversation shows with the focused project (null = "All projects"). */

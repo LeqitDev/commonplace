@@ -2,7 +2,8 @@ import { goto } from '$app/navigation';
 import type { ClientModule } from '#lib/modules.ts';
 import { create, db } from '#lib/data.svelte.ts';
 import { inFocus, ui } from '#lib/ui.svelte.ts';
-import { isInbox } from '#lib/tasks.ts';
+import { isInbox, localIso } from '#lib/tasks.ts';
+import { describeWhen, parseWhen } from '#lib/when.ts';
 import TaskEditor from './TaskEditor.svelte';
 import { calendarsTab } from '#lib/components/settings/calendarsTab.ts';
 import ListTodo from '@lucide/svelte/icons/list-todo';
@@ -25,9 +26,24 @@ export default {
 	create: [
 		{
 			label: 'New task',
-			run: async (title) => {
-				const t = await create('tasks', { title, projectId: ui.project });
+			// a written time schedules it, a day alone is its deadline ("Pay rent fri")
+			run: async (text) => {
+				const w = parseWhen(text);
+				const when = !w
+					? {}
+					: w.allDay
+						? { deadline: localIso(w.start, true) }
+						: { start: w.start.toISOString(), end: w.end?.toISOString() };
+				const t = await create('tasks', {
+					title: (w?.title || text).trim(),
+					projectId: ui.project,
+					...when
+				});
 				ui.task = t.id;
+			},
+			schedule: (text) => {
+				const w = parseWhen(text);
+				return w && { title: w.title || text, when: (w.allDay ? 'Due ' : '') + describeWhen(w) };
 			}
 		}
 	],

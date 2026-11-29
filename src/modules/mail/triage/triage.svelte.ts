@@ -58,8 +58,9 @@ export const triage = $state({
 	waiting: 0,
 	total: 0,
 	labels: 0,
-	/** Personal/Orders mail still without a sentence of the summary model. */
+	/** Personal/Orders mail still without a sentence of the summary model, and with one. */
 	summaries: 0,
+	summarised: 0,
 	error: null as string | null,
 	/** How long the last mail took (all rounds). */
 	ms: 0,
@@ -67,7 +68,13 @@ export const triage = $state({
 	summaryError: null as string | null
 });
 
-type Status = { waiting: number; done: number; labels: number; summaries: number };
+type Status = {
+	waiting: number;
+	done: number;
+	labels: number;
+	summaries: number;
+	summarised: number;
+};
 type Pending = Status & { items: Item[] };
 
 const model = (d: Device = device) =>
@@ -84,7 +91,8 @@ const show = (r: Status) =>
 		waiting: r.waiting,
 		total: r.done,
 		labels: r.labels,
-		summaries: r.summaries
+		summaries: r.summaries,
+		summarised: r.summarised
 	});
 
 /** What went wrong, in words: a network error means the browser couldn't reach the model at all. */
@@ -245,10 +253,14 @@ export async function listModels(url: string): Promise<string[]> {
 	}
 }
 
-/** Answers of the window go; this device asks again. */
-export async function runAgain() {
-	await api('/api/mail/triage', { method: 'DELETE' });
+/** One model's work on the window goes (the decisions' answers, or the summaries); this device
+ *  does it again. */
+export async function runAgain(what: 'decisions' | 'summaries') {
+	await api(`/api/mail/triage${what === 'summaries' ? '?what=summaries' : ''}`, {
+		method: 'DELETE'
+	});
 	triage.error = null;
+	if (what === 'summaries') triage.summaryError = null;
 	await refreshStatus();
 	void drain();
 }

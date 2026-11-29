@@ -36,6 +36,14 @@ export interface MoreItem {
 	badge?: () => number | undefined;
 }
 
+export interface CreateEntry {
+	label: string;
+	run: (text: string) => unknown;
+	/** The text names a date ("Dentist fri 14:00"): the entry goes into the palette's "Schedule"
+	 *  group on top, showing the title without the date and when (null: it stays in "Create"). */
+	schedule?: (text: string) => { title: string; when: string } | null;
+}
+
 export interface Command {
 	label: string;
 	run: () => unknown;
@@ -104,7 +112,7 @@ export interface ClientModule {
 	status?: Component[];
 	commands?: Command[];
 	/** "Create" entries of the palette, made from what was typed. */
-	create?: { label: string; run: (title: string) => unknown }[];
+	create?: CreateEntry[];
 	/** Palette groups for search hits of these collections (coll → label). */
 	search?: Record<string, string>;
 	/** Global shortcuts (`bindKeys`). */
@@ -121,6 +129,9 @@ export interface ClientModule {
 	itemBadges?: Component<{ item: Linked; onremove?: () => void }>[];
 	/** In the task panel (start a pomodoro on it). */
 	taskActions?: Component<{ task: Task }>[];
+	/** In the event panel's footer (attach a note). `start` is the opened occurrence's start, `at`
+	 *  its key (`NoteEvent.at`) for an occurrence of a series or of a further time. */
+	eventActions?: Component<{ event: CalEvent; start: Date; at?: string }>[];
 	noteTypes?: NoteType[];
 	calendarSources?: CalendarSource[];
 	/** Right of the calendar grid (the tasks pane); `onpanel` hands over the element that tasks are

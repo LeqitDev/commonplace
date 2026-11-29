@@ -46,6 +46,8 @@
 
 	const own = $derived(db.mail_threads.items[row.thread]);
 	const project = $derived(projectOf(row));
+	/** The project comes from the triage (nothing else decides it). */
+	const suggested = $derived(!!project && !projectOf({ ...row, project: null }));
 	const p = $derived(project ? db.projects.items[project] : null);
 	const projects = $derived(
 		db.projects.all.filter((x) => !x.archived).toSorted((a, b) => a.name.localeCompare(b.name))
@@ -150,9 +152,14 @@
 			class="flex h-[26px] items-center gap-1.5 rounded-full px-2.5 text-xs {p
 				? 'bg-muted'
 				: 'border text-muted-foreground'}"
-			title="Project"
+			title={suggested ? 'Project, suggested by the triage' : 'Project'}
 		>
-			{#if p}<ProjectIcon icon={p.icon} color={p.color} class="size-3.5" />{p.name}{:else}No project{/if}
+			{#if p}<ProjectIcon
+					icon={p.icon}
+					color={p.color}
+					class="size-3.5"
+				/>{p.name}{#if suggested}<span class="text-muted-foreground">· triage</span>{/if}{:else}No
+				project{/if}
 			<ChevronDown class="size-3 text-muted-foreground" />
 		</DropdownMenu.Trigger>
 		<DropdownMenu.Content align="end" class="max-h-80 w-60 overflow-y-auto">

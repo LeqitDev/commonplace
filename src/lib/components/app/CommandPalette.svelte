@@ -70,6 +70,17 @@
 		else goto(hrefFor(hit.coll, hit.id));
 	}
 
+	// entries that read a date in the text ("Dentist fri 14:00") come first, with what they read
+	const scheduled = $derived.by(() => {
+		const q = query.trim();
+		if (!q || ui.pick) return [];
+		return slot('create').flatMap((c) => {
+			const s = c.schedule?.(q);
+			return s ? [{ c, ...s }] : [];
+		});
+	});
+	const creates = $derived(slot('create').filter((c) => !scheduled.some((s) => s.c === c)));
+
 	async function make(run: (title: string) => unknown) {
 		const title = query.trim();
 		close();
@@ -98,6 +109,18 @@
 	/>
 	<Command.List class="max-h-[60vh]">
 		<Command.Empty>Nothing found.</Command.Empty>
+		{#if scheduled.length}
+			<Command.Group heading="Schedule">
+				{#each scheduled as s (s.c.label)}
+					<Command.Item value={'schedule:' + s.c.label} onSelect={() => make(s.c.run)}>
+						<div class="flex min-w-0 flex-col">
+							<span class="truncate">{s.c.label} <span class="font-medium">{s.title}</span></span>
+							<span class="truncate text-xs text-muted-foreground tabular-nums">{s.when}</span>
+						</div>
+					</Command.Item>
+				{/each}
+			</Command.Group>
+		{/if}
 		{#each groups as [coll, items] (coll)}
 			<Command.Group heading={LABELS[coll] ?? coll}>
 				{#each items as hit (hit.coll + hit.id)}
@@ -124,9 +147,9 @@
 				{/each}
 			</Command.Group>
 		{/if}
-		{#if query.trim() && !ui.pick && slot('create').length}
+		{#if query.trim() && !ui.pick && creates.length}
 			<Command.Group heading="Create">
-				{#each slot('create') as c (c.label)}
+				{#each creates as c (c.label)}
 					<Command.Item onSelect={() => make(c.run)}>{c.label} “{query.trim()}”</Command.Item>
 				{/each}
 			</Command.Group>
