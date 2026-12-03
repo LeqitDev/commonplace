@@ -92,13 +92,14 @@ public enum InkCoding {
 		for n in samples + (m ?? []) { mix(n.bitPattern) }
 		for b in color.utf8 { mix(UInt64(b)) }
 		mix(UInt64(bitPattern: Int64(st.z)))
+		for b in (st.on ?? "").utf8 { mix(UInt64(b)) }
 		return InkStroke(
 			id: "cp-" + String(h, radix: 36), ink: "cp", color: color, t: m, pts: [], samples: samples, pen: InkPen(pen),
-			z: st.z)
+			z: st.z, on: st.on)
 	}
 
 	/** The samples, transform and colour of a stored "cp" stroke (nil for PencilKit strokes). */
-	public static func decode(_ s: InkStroke) -> (samples: [InkSample], t: Affine, color: [Float], pen: PenSettings, z: Int?)? {
+	public static func decode(_ s: InkStroke) -> (samples: [InkSample], t: Affine, color: [Float], pen: PenSettings, z: Int?, on: String?)? {
 		guard s.ink == "cp", let raw = s.samples, let pen = s.pen else { return nil }
 		var samples: [InkSample] = []
 		var i = 0
@@ -108,7 +109,7 @@ public enum InkCoding {
 		}
 		let m = s.t ?? [1, 0, 0, 1, 0, 0]
 		let t = Affine(a: Float(m[0]), b: Float(m[1]), c: Float(m[2]), d: Float(m[3]), tx: Float(m[4]), ty: Float(m[5]))
-		return (samples, t, color(s.color), pen.settings, s.z)
+		return (samples, t, color(s.color), pen.settings, s.z, s.on)
 	}
 
 	/** The document's strokes in tiles, ready to upload (`Tiles.data`/`Tiles.id` per tile). */

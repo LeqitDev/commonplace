@@ -38,7 +38,26 @@ type InkItem = { id: string; x: number; y: number; w: number; h: number } & (
 	| {
 			kind: 'pdf';
 			fileId: string;
-			pdf: { gid: string; page: number; w: number; h: number; layout: PdfLayout };
+			pdf: {
+				gid: string;
+				page: number;
+				w: number;
+				h: number;
+				layout:
+					| PdfLayout
+					| {
+							layout: 'grid' | 'free';
+							cols?: number;
+							rows?: number;
+							gap: number;
+							scale: number;
+							coverAlone?: boolean;
+							beside?: boolean;
+					  }; // grid: exactly one of cols/rows; beside nil = on
+				slot?: number; // position in the layout when it differs from `page`
+				alone?: boolean; // the page sits alone in its row
+				space?: number; // empty space after the page, pt
+			};
 	  }
 	| { kind: 'note'; noteId: string } // md note, shown as a card
 	| { kind: 'file'; fileId: string } // any other media: preview / player / icon
@@ -61,6 +80,7 @@ interface InkStroke {
 	samples?: number[]; // flat raw samples: x, y, force (0…1), time (s since the stroke's start), 4 per sample
 	pen?: InkPen; // width, pressure, curve, thinning, streamline, spline, taperStart, taperEnd
 	z?: number; // drawing order across all tiles (higher on top), a stable number, not a position
+	on?: string; // id of the PDF page item the stroke belongs to (moves with it); absent = free
 }
 ```
 

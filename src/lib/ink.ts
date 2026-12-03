@@ -17,12 +17,37 @@ export interface InkDoc {
 	text?: string;
 }
 
+/** The canvas layouts, plus the iPad's grid (`cols` or `rows`) and free placement. */
+export type InkPdfLayout =
+	| PdfLayout
+	| {
+			layout: 'grid' | 'free';
+			cols?: number;
+			rows?: number;
+			gap: number;
+			scale: number;
+			coverAlone?: boolean;
+			beside?: boolean;
+	  };
+
 export type InkItem = { id: string; x: number; y: number; w: number; h: number } & (
 	| { kind: 'image'; fileId: string }
 	| {
 			kind: 'pdf';
 			fileId: string;
-			pdf: { gid: string; page: number; w: number; h: number; layout: PdfLayout };
+			pdf: {
+				gid: string;
+				page: number;
+				w: number;
+				h: number;
+				layout: InkPdfLayout;
+				/** Position in the layout when it differs from `page`. */
+				slot?: number;
+				/** The page sits alone in its row. */
+				alone?: boolean;
+				/** Empty space after the page, pt. */
+				space?: number;
+			};
 	  }
 	/** A markdown note, shown as a card. */
 	| { kind: 'note'; noteId: string }
@@ -58,6 +83,8 @@ export interface InkStroke {
 	pen?: InkPen;
 	/** 'cp': drawing order across all tiles (higher on top); a stable number, not a position. */
 	z?: number;
+	/** The id of the PDF page item the stroke belongs to (moves with it); absent = free. */
+	on?: string;
 }
 
 /** The shape settings of the app's own pen (`PenSettings` in CommonplaceKit's InkShape.swift). */

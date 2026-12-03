@@ -89,6 +89,8 @@ public struct DocStroke: Equatable, Sendable {
 	/// one; a moved, recoloured or cut stroke keeps its own. Saved with the stroke, so the order
 	/// survives (the array is always in `z` order).
 	public var z: Int = 0
+	/// The PDF page item the stroke belongs to, nil = free.
+	public var on: String? = nil
 }
 
 public struct InkBox: Equatable, Sendable {

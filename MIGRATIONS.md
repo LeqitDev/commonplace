@@ -2,6 +2,13 @@
 
 Newest first. Each entry says what changed, whether existing data keeps working, and what to do when upgrading.
 
+## 2026-12-03: Ink: grid/free PDF layouts, page `slot`/`alone`/`space`, stroke `on`
+
+**No action needed.** Old data works as is; every new field is optional and nil is not written.
+
+- **PDF items** (`InkItem` kind `pdf`): `layout.layout` may also be `grid` (with `cols` or `rows`, exactly one) or `free`; `layout.beside` (absent = on). The placement gains `slot` (position in the layout, default `page`), `alone` and `space`. Older readers fall back to their own layouts for unknown kinds.
+- **Strokes** (`InkStroke.on`): the id of the PDF page item the stroke belongs to; part of a 'cp' stroke's content id, so strokes without it keep their ids.
+
 ## 2026-12-03: Ink strokes of the app's own engine
 
 **No action needed.** Nothing to convert; existing ink notes and their tiles stay as they are.

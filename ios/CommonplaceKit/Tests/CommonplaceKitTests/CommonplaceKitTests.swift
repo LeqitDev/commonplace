@@ -408,3 +408,34 @@ private func fixtureURL(_ name: String) -> URL {
 	back.add(row(3, at: .zero), color: [0, 0, 0, 1])
 	#expect(back.strokes.last!.z > doc.strokes.map(\.z).max()!)
 }
+
+@Test func gridLayoutAndPageExtrasRoundTrip() throws {
+	var layout = PdfLayout.grid(cols: 2)
+	layout.beside = false
+	let item = InkItem(id: "p1", x: 0, y: 0, w: 100, h: 140, content: .pdf(fileId: "f", pdf: PdfPlacement(
+		gid: "g", page: 3, w: 100, h: 140, layout: layout, slot: 0, alone: true, space: 80)))
+	let back = try JSONDecoder().decode(InkItem.self, from: JSONEncoder().encode(item))
+	#expect(back == item)
+	guard case .pdf(_, let p) = back.content else { Issue.record("no pdf"); return }
+	#expect(p.order == 0 && p.layout.besideOn == false && p.layout.cols == 2)
+}
+
+@Test func oldColumnLayoutStillReads() throws {
+	let json = #"{"id":"a","x":5,"y":6,"w":50,"h":70,"kind":"pdf","fileId":"f","pdf":{"gid":"g","page":2,"w":100,"h":140,"layout":{"layout":"column","coverAlone":true,"gap":24,"scale":0.5}}}"#
+	let item = try JSONDecoder().decode(InkItem.self, from: Data(json.utf8))
+	guard case .pdf(_, let p) = item.content else { Issue.record("no pdf"); return }
+	#expect(p.layout.layout == .column && p.slot == nil && p.order == 2 && p.layout.besideOn)
+	#expect(item.x == 5 && item.y == 6)
+	// optional fields that are nil are not written
+	let out = String(decoding: try JSONEncoder().encode(item), as: UTF8.self)
+	#expect(!out.contains("slot") && !out.contains("beside") && !out.contains("cols"))
+}
+
+@Test func strokeOwnerRoundTripsAndChangesTheId() {
+	let st = DocStroke(id: 1, samples: row(5, at: .zero), t: .identity, color: [0, 0, 0, 1], z: 3, on: "p1")
+	let a = InkCoding.encode(st, pen: plainPen())
+	var free = st
+	free.on = nil
+	#expect(a.on == "p1" && InkCoding.decode(a)?.on == "p1")
+	#expect(InkCoding.encode(free, pen: plainPen()).id != a.id)
+}

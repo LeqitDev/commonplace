@@ -71,14 +71,24 @@ public struct InkDoc: Codable, Equatable, Sendable {
 }
 
 public struct PdfLayout: Codable, Equatable, Sendable {
-	public enum Kind: String, Codable, Sendable { case column, spread, row }
+	public enum Kind: String, Codable, Sendable { case column, spread, row, grid, free }
 	public var layout: Kind
 	/** Spread only: page 1 sits alone on the right. */
 	public var coverAlone: Bool
 	public var gap: Double
 	public var scale: Double
+	/** Grid: columns, or rows (exactly one is set). */
+	public var cols: Int? = nil
+	public var rows: Int? = nil
+	/** Grid: a page can sit beside another (nil = on). */
+	public var beside: Bool? = nil
+	public var besideOn: Bool { beside ?? true }
 
 	public static let `default` = PdfLayout(layout: .column, coverAlone: true, gap: 24, scale: 1)
+
+	public static func grid(cols: Int = 1) -> PdfLayout {
+		PdfLayout(layout: .grid, coverAlone: false, gap: 24, scale: 1, cols: cols)
+	}
 }
 
 /** Where a PDF page sits in its group (as `customData.pdf` on canvases); `page` counts from 0. */
@@ -88,6 +98,13 @@ public struct PdfPlacement: Codable, Equatable, Sendable {
 	public var w: Double
 	public var h: Double
 	public var layout: PdfLayout
+	/** Position in the layout when it differs from `page` (reordered pages). */
+	public var slot: Int? = nil
+	/** The page sits alone in its row. */
+	public var alone: Bool? = nil
+	/** Empty space after the page, pt. */
+	public var space: Double? = nil
+	public var order: Int { slot ?? page }
 }
 
 public struct InkItem: Codable, Equatable, Identifiable, Sendable {
@@ -194,6 +211,8 @@ public struct InkStroke: Codable, Equatable, Identifiable, Sendable {
 	public var pen: InkPen?
 	/** "cp": drawing order across all tiles (higher on top); a stable number, not a position. */
 	public var z: Int?
+	/** The id of the PDF page item the stroke belongs to (moves with it); nil = free. */
+	public var on: String?
 
 	/** x, y, w, h, opacity, force, azimuth, altitude, time */
 	public static let pointSize = 9
@@ -202,10 +221,11 @@ public struct InkStroke: Codable, Equatable, Identifiable, Sendable {
 
 	public init(
 		id: String, ink: String, color: String, seed: UInt32? = nil, t: [Double]? = nil,
-		pts: [Double], mask: String? = nil, samples: [Double]? = nil, pen: InkPen? = nil, z: Int? = nil
+		pts: [Double], mask: String? = nil, samples: [Double]? = nil, pen: InkPen? = nil, z: Int? = nil,
+		on: String? = nil
 	) {
-		(self.id, self.ink, self.color, self.seed, self.t, self.pts, self.mask, self.samples, self.pen, self.z) =
-			(id, ink, color, seed, t, pts, mask, samples, pen, z)
+		(self.id, self.ink, self.color, self.seed, self.t, self.pts, self.mask, self.samples, self.pen, self.z, self.on) =
+			(id, ink, color, seed, t, pts, mask, samples, pen, z, on)
 	}
 }
 
