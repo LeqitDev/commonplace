@@ -5,6 +5,7 @@ import { error } from '@sveltejs/kit';
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { canvasText } from '../canvas.ts';
+import { inkText } from '../ink.ts';
 import type { SearchHit, Settings } from '../types.ts';
 import { on, type ModuleId } from '#modules/registry.ts';
 
@@ -79,7 +80,7 @@ const indexers: Partial<Record<Coll, (d: Doc) => [string, string] | null>> = {
 	categories: (d) => [d.name, ''],
 	notes: (d) => [
 		d.title,
-		`${d.type === 'canvas' ? canvasText(d.scene?.elements) : (d.content ?? '')} ${tags(d)}`
+		`${d.type === 'canvas' ? canvasText(d.scene?.elements) : d.type === 'ink' ? inkText(d.ink) : (d.content ?? '')} ${tags(d)}`
 	],
 	tasks: (d) => [d.title, `${d.description ?? ''} ${tags(d)}`],
 	events: (d) => [d.title, `${d.description ?? ''} ${d.location ?? ''} ${tags(d)}`],
@@ -176,6 +177,15 @@ export const patch = db.transaction(
 		return put(coll, cur);
 	}
 );
+
+/** The current doc if it changed since the version an `If-Match` header names (its `updatedAt`,
+ * quoted or not), else null (also without a header). */
+export function conflict(coll: Coll, id: string, ifMatch: string | null): Doc | null {
+	const want = ifMatch?.replace(/^(W\/)?"|"$/g, '');
+	if (!want) return null;
+	const cur = get(coll, id);
+	return cur && cur.updatedAt !== want ? cur : null;
+}
 
 export const remove = db.transaction((coll: Coll, id: string): Doc | null => {
 	const cur = get(coll, id);

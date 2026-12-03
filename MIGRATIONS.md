@@ -2,6 +2,23 @@
 
 Newest first. Each entry says what changed, whether existing data keeps working, and what to do when upgrading.
 
+## 2026-12-03: Ink strokes of the app's own engine
+
+**No action needed.** Nothing to convert; existing ink notes and their tiles stay as they are.
+
+- **Tile blobs** (`InkTile` in `src/lib/ink.ts`): a stroke may now have `ink: 'cp'` (the iPad app's own ink engine) with two new optional fields: `samples` (flat x, y, force, time since the stroke's start; 4 numbers per sample, before the stroke's `t`) and `pen` (`InkPen`: width, pressure, curve, thinning, streamline, spline, taperStart, taperEnd). `pts` is empty for these strokes, and `color` and `t` mean what they did. The web draws them with `inkPoints()` (a port of `InkShape.points` in CommonplaceKit, checked against the shared fixture `tests/fixtures/ink/cp-*.json`) as the union of the same capsules the iPad draws. PencilKit strokes are unchanged. An older web version skips 'cp' strokes (draws nothing for them) and still shows everything else.
+- **Drawing order**: 'cp' strokes carry `z` (optional number): the order across all tiles, higher on top. Without it a stroke is drawn in tile order. An older web version ignores it.
+- **Ink doc**: readers on both sides now take a missing `v`, `items` or `tiles` as empty (`emptyInk()`), so a partial `ink` still opens. Writers send the whole `ink` object: `PATCH` replaces top-level fields and doesn't merge into them.
+
+## 2026-11-29: Ink notes (iPad app), version check on PATCH
+
+**No action needed.** Nothing to convert; old data and clients work as before.
+
+- **Note doc**: `type` may be `'ink'`, with the new optional field `ink` (`InkDoc` in `src/lib/ink.ts`: `v`, `items`, `tiles`, `text`). Ink notes are written by the iPad app (`ios/`, `docs/native_swift.md`); the web shows them read-only. An older version lists them in the tree but shows "needs a module".
+- **Files**: the strokes of an ink note live in tile blobs, ordinary `files` docs + `DATA_DIR/files/<id>` (JSON, id `<noteId>.<hash>`). The app deletes tiles it replaced; deleting an ink note keeps its files, as canvas notes do.
+- **API**: `PATCH /api/<coll>/<id>` with `If-Match: "<updatedAt>"` answers `412` with the current doc when the doc changed since. Without the header nothing changes. The client now loads notes with `omit=content,scene,ink`.
+- **Modules**: new module `ink` (requires `notes`). `MODULES=…` lists without it leave the viewer out; ink notes then show their text.
+
 ## 2026-11-28: Notes attached to events, projects in mail triage, continuous month view
 
 **No action needed; mail of the last two weeks is triaged again by itself, once.**

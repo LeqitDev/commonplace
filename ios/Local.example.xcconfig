@@ -1,0 +1,5 @@
+// Copy to Local.xcconfig (gitignored) and fill in, or pick your team once in Xcode under
+// Signing & Capabilities. Free Apple ID: the team id is shown in Xcode › Settings › Accounts.
+// Bundle ids are global, so the prefix must be your own (e.g. reverse of a domain or your name).
+DEVELOPMENT_TEAM = ABCDE12345
+BUNDLE_ID_PREFIX = com.example

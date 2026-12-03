@@ -15,6 +15,7 @@
 	import { removeNote } from '#modules/notes/tree.svelte.ts';
 	import { confirmAction } from '#lib/choice.svelte.ts';
 	import { canvasText } from '#lib/canvas.ts';
+	import { inkText } from '#lib/ink.ts';
 	import { autosaver } from '#modules/notes/notes.ts';
 	import { bindKeys } from '#lib/shortcuts.ts';
 	import { hrefFor, pick, ui } from '#lib/ui.svelte.ts';
@@ -187,7 +188,9 @@
 					<!-- its module isn't in this build: the text at least -->
 					<pre class="p-6 text-sm whitespace-pre-wrap">{note.type === 'canvas'
 							? canvasText(note.scene?.elements)
-							: `This ${note.type} needs a module that isn't installed.`}</pre>
+							: note.type === 'ink'
+								? inkText(note.ink)
+								: `This ${note.type} needs a module that isn't installed.`}</pre>
 				{:else}
 					<MarkdownEditor
 						bind:this={mdEditor}

@@ -29,3 +29,10 @@ vite.config.ts.timestamp-*
 # Local tooling
 .direnv/
 nohup.out
+
+# iPad app (ios/)
+/ios/Local.xcconfig
+/ios/CommonplaceKit/.build
+/ios/CommonplaceKit/.swiftpm
+xcuserdata/
+/ios/build

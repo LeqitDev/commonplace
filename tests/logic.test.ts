@@ -17,6 +17,22 @@ import {
 	touchMove
 } from '../src/lib/canvas.ts';
 import { applyTemplate, isDue, review } from '../src/modules/cards/cards.ts';
+import {
+	capsulePath,
+	inkPoints,
+	inkText,
+	outline,
+	PT_SIZE,
+	spline,
+	strokeBox,
+	tileOf
+} from '../src/lib/ink.ts';
+import type { InkDoc, InkTile } from '../src/lib/ink.ts';
+import inkNote from './fixtures/ink/note.json';
+import inkTile from './fixtures/ink/tile-0,0.json';
+import cpTile from './fixtures/ink/cp-tile.json';
+import cpPoints from './fixtures/ink/cp-points.json';
+import pdfCases from './fixtures/ink/pdf-layout.json';
 import type { Card, Feed, Task } from '../src/lib/types.ts';
 
 process.env.TZ = 'Europe/Berlin';
@@ -200,6 +216,66 @@ describe('pdf layout', () => {
 			[110, 0],
 			[0, 150]
 		]));
+});
+
+describe('pdf layout fixture (shared with CommonplaceKit)', () => {
+	for (const c of pdfCases)
+		test(`${c.layout.layout} ×${c.layout.scale}`, () =>
+			expect(pdfLayout(c.pages, c.layout as typeof DEFAULT_PDF_LAYOUT)).toEqual(c.rects));
+});
+
+describe('ink notes', () => {
+	const tile = inkTile as InkTile;
+	test('tiles: 1024 pt grid, negative coordinates floor', () => {
+		expect(tileOf(0, 0)).toBe('0,0');
+		expect(tileOf(1023.9, 1024)).toBe('0,1');
+		expect(tileOf(-0.5, -1025)).toBe('-1,-2');
+	});
+	test('the spline starts and ends at the end points and carries every field', () => {
+		const s = tile.strokes[0];
+		const pts = spline(s.pts);
+		expect(pts[0]).toEqual(s.pts.slice(0, PT_SIZE));
+		expect(pts.at(-1)!.map((n) => +n.toFixed(6))).toEqual(s.pts.slice(-PT_SIZE));
+		expect(pts.length).toBeGreaterThan(s.pts.length / PT_SIZE);
+		expect(pts.every((p) => p.length === PT_SIZE)).toBe(true);
+	});
+	test('outline: a closed path around the stroke, transform applied', () => {
+		for (const s of tile.strokes) expect(outline(s)).toMatch(/^M[\d.-]+ [\d.-]+Q.*Z$/);
+		const moved = tile.strokes.find((s) => s.t)!;
+		expect(strokeBox(moved).x).toBeGreaterThan(170); // x 100 + tx 80, minus half the width
+		expect(outline({ ...tile.strokes[0], pts: [] })).toBe('');
+	});
+	test("the app's own strokes give the iPad's circles (fixture written by CommonplaceKit)", () => {
+		const strokes = (cpTile as InkTile).strokes;
+		expect(strokes.length).toBe(cpPoints.length);
+		strokes.forEach((s, i) => {
+			const pts = inkPoints(s);
+			const want = cpPoints[i];
+			expect(pts.length).toBe(want.length);
+			// Swift computes in 32-bit floats: equal to well below a hundredth of a point
+			const worst = Math.max(
+				...pts.map((p, j) => Math.max(...p.map((n, k) => Math.abs(n - want[j][k]))))
+			);
+			expect(worst).toBeLessThan(0.005);
+		});
+	});
+	test('capsule path: one subpath per capsule and bend, all wound the same way', () => {
+		const pts = inkPoints((cpTile as InkTile).strokes[0]);
+		const d = capsulePath(pts);
+		expect(d.startsWith('M')).toBe(true);
+		// a quad per capsule (4 points) besides the circles' arcs
+		expect((d.match(/L/g) ?? []).length).toBe(3 * (pts.length - 1));
+		expect(capsulePath([])).toBe('');
+		expect(capsulePath([[0, 0, 2]])).toMatch(/^M2 0A2 2 0 1 1 -2 0A2 2 0 1 1 2 0Z$/);
+		const box = strokeBox((cpTile as InkTile).strokes[2]);
+		expect(box.w).toBeGreaterThan(300); // scaled ×1.5
+	});
+	test('search text = recognised handwriting + text boxes', () => {
+		const t = inkText(inkNote.ink as InkDoc);
+		expect(t).toContain('hi handwritten fixture');
+		expect(t).toContain('oat milk');
+		expect(inkText(undefined)).toBe('');
+	});
 });
 
 describe('flashcard scheduling', () => {

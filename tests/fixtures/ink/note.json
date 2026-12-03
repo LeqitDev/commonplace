@@ -1,0 +1,71 @@
+{
+	"id": "ink-fixture",
+	"title": "Ink fixture",
+	"type": "ink",
+	"ink": {
+		"v": 1,
+		"items": [
+			{
+				"id": "i1",
+				"kind": "text",
+				"x": 420,
+				"y": 80,
+				"w": 320,
+				"h": 120,
+				"text": "# Shopping\n\n- oat milk\n- *bread*"
+			},
+			{
+				"id": "i2",
+				"kind": "image",
+				"x": 40,
+				"y": 320,
+				"w": 320,
+				"h": 200,
+				"fileId": "ink-fixture-image"
+			},
+			{
+				"id": "i3",
+				"kind": "pdf",
+				"x": 420,
+				"y": 320,
+				"w": 297.6,
+				"h": 420.96,
+				"fileId": "ink-fixture-pdf",
+				"pdf": {
+					"gid": "g1",
+					"page": 0,
+					"w": 595.2,
+					"h": 841.92,
+					"layout": {
+						"layout": "column",
+						"coverAlone": true,
+						"gap": 24,
+						"scale": 0.5
+					}
+				}
+			},
+			{
+				"id": "i4",
+				"kind": "note",
+				"x": 40,
+				"y": 560,
+				"w": 320,
+				"h": 240,
+				"noteId": "ink-fixture-md"
+			},
+			{
+				"id": "i5",
+				"kind": "file",
+				"x": -400,
+				"y": -300,
+				"w": 240,
+				"h": 60,
+				"fileId": "ink-fixture-file"
+			}
+		],
+		"tiles": {
+			"0,0": "ink-fixture.tile00"
+		},
+		"text": "hi handwritten fixture"
+	}
+}

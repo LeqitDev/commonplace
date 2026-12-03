@@ -56,6 +56,7 @@ export const MODULES = {
 		routes: ['(app)/review']
 	},
 	canvas: { label: 'Canvas', hint: 'Drawing notes (Excalidraw)', requires: ['notes'] },
+	ink: { label: 'Ink', hint: 'Handwritten notes from the iPad app', requires: ['notes'] },
 	pomodoro: { label: 'Pomodoro', hint: 'Focus timer' }
 } as const satisfies Record<string, ModuleMeta>;
 

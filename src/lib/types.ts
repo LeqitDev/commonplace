@@ -1,5 +1,6 @@
 // Shared data model. Every collection is a JSON document store keyed by `id`.
 // Timed values are UTC ISO strings; all-day values are 'YYYY-MM-DD'.
+import type { InkDoc } from './ink.ts';
 
 export interface Base {
 	id: string;
@@ -108,9 +109,10 @@ export interface Task extends Base {
 
 export interface Note extends Base {
 	title: string;
-	type: 'md' | 'canvas' | 'deck'; // deck: flashcards live in `cards` (deckId = note id)
+	type: 'md' | 'canvas' | 'deck' | 'ink'; // deck: flashcards live in `cards` (deckId = note id)
 	content?: string; // markdown (type md)
 	scene?: { elements: CanvasElement[]; appState?: object; fileIds?: string[] }; // type canvas
+	ink?: InkDoc; // type ink (written by the iPad app, see src/lib/ink.ts)
 	folderId?: string | null;
 	projectId?: string | null;
 	daily?: string | null; // 'YYYY-MM-DD' for daily notes

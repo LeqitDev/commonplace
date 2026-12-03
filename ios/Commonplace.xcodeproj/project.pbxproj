@@ -1,0 +1,208 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		CA0000000000000000000020 /* CommonplaceKit in Frameworks */ = {isa = PBXBuildFile; productRef = CA0000000000000000000030 /* CommonplaceKit */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		CA0000000000000000000010 /* Commonplace.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Commonplace.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		CA0000000000000000000011 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
+		CA0000000000000000000012 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		CA0000000000000000000013 /* Local.example.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Local.example.xcconfig; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		CA0000000000000000000040 /* App */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = App;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		CA0000000000000000000050 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CA0000000000000000000020 /* CommonplaceKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		CA0000000000000000000060 = {
+			isa = PBXGroup;
+			children = (
+				CA0000000000000000000040 /* App */,
+				CA0000000000000000000011 /* Base.xcconfig */,
+				CA0000000000000000000013 /* Local.example.xcconfig */,
+				CA0000000000000000000012 /* Info.plist */,
+				CA0000000000000000000061 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		CA0000000000000000000061 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				CA0000000000000000000010 /* Commonplace.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		CA0000000000000000000070 /* Commonplace */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CA0000000000000000000090 /* Build configuration list for PBXNativeTarget "Commonplace" */;
+			buildPhases = (
+				CA0000000000000000000071 /* Sources */,
+				CA0000000000000000000050 /* Frameworks */,
+				CA0000000000000000000072 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				CA0000000000000000000040 /* App */,
+			);
+			name = Commonplace;
+			packageProductDependencies = (
+				CA0000000000000000000030 /* CommonplaceKit */,
+			);
+			productName = Commonplace;
+			productReference = CA0000000000000000000010 /* Commonplace.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		CA0000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2600;
+				LastUpgradeCheck = 2600;
+			};
+			buildConfigurationList = CA0000000000000000000080 /* Build configuration list for PBXProject "Commonplace" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = CA0000000000000000000060;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				CA0000000000000000000031 /* XCLocalSwiftPackageReference "CommonplaceKit" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = CA0000000000000000000061 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				CA0000000000000000000070 /* Commonplace */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		CA0000000000000000000072 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		CA0000000000000000000071 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		CA0000000000000000000081 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		CA0000000000000000000082 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		CA0000000000000000000091 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = CA0000000000000000000011 /* Base.xcconfig */;
+			buildSettings = {
+				DEVELOPMENT_TEAM = L5G5RG2Y4D;
+			};
+			name = Debug;
+		};
+		CA0000000000000000000092 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = CA0000000000000000000011 /* Base.xcconfig */;
+			buildSettings = {
+				DEVELOPMENT_TEAM = L5G5RG2Y4D;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		CA0000000000000000000080 /* Build configuration list for PBXProject "Commonplace" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CA0000000000000000000081 /* Debug */,
+				CA0000000000000000000082 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		CA0000000000000000000090 /* Build configuration list for PBXNativeTarget "Commonplace" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CA0000000000000000000091 /* Debug */,
+				CA0000000000000000000092 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		CA0000000000000000000031 /* XCLocalSwiftPackageReference "CommonplaceKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = CommonplaceKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		CA0000000000000000000030 /* CommonplaceKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = CommonplaceKit;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = CA0000000000000000000001 /* Project object */;
+}

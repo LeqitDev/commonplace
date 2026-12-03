@@ -7,16 +7,17 @@ Handwriting in the web app goes through Excalidraw in Safari: `PenBar` + `Canvas
 - draws with **PencilKit** (Apple's ink, latency, palm rejection, pressure/tilt, double tap, squeeze, hover all come from the system),
 - gives a Noteful-like **infinite canvas** holding strokes, PDFs, images, other files and markdown notes,
 - talks to the existing JSON API, so notes live in the same tree and are **viewable in the web app**,
-- shows the rest of the planner (calendar, tasks, markdown, review, settings) as the web app in a web view.
+- shows the rest of Commonplace (calendar, tasks, mail, markdown, review, settings) as the web app in a web view.
 
 Decisions taken with the user:
 
-| Topic   | Decision                                                                                                                                                                            |
-| ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Format  | New note type `ink` with its own format; web gets a read-only viewer; the format leaves room for the web to add/move items (not strokes) later. Excalidraw canvases stay untouched. |
-| Scope   | Native notes tree + native ink canvas; everything else is the web app in a `WKWebView`.                                                                                             |
-| Offline | Notes that were opened are cached; offline edits are queued and sent later. Server gets a version check on save.                                                                    |
-| Build   | Mac with Xcode, **free Apple ID**: installs expire after 7 days (re-run from Xcode; app data stays), no TestFlight, so no capabilities that need a paid account (push, iCloud).     |
+| Topic   | Decision                                                                                                                                                                               |
+| ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Format  | New note type `ink` with its own format; web gets a read-only viewer; the format leaves room for the web to add/move items (not strokes) later. Excalidraw canvases stay untouched.    |
+| Scope   | Native notes tree + native ink canvas; everything else is the web app in a `WKWebView` (re-confirmed 2026-11-29 after the Header-shell redesign).                                      |
+| Offline | Notes that were opened are cached; offline edits are queued and sent later. Server gets a version check on save.                                                                       |
+| Build   | Mac with **Xcode 26**, **free Apple ID**: installs expire after 7 days (re-run from Xcode; app data stays), no TestFlight, so no capabilities that need a paid account (push, iCloud). |
+| Target  | **iPadOS 26** (the user's iPad), Swift 6 language mode.                                                                                                                                |
 
 Guiding rule stays: system frameworks only (PencilKit, PDFKit, WebKit, Vision, URLSession), no third-party Swift packages.
 
@@ -25,7 +26,7 @@ Guiding rule stays: system frameworks only (PencilKit, PDFKit, WebKit, Vision, U
 `Note.type` gains `'ink'`; the note doc holds the small parts, stroke data lives in blobs.
 
 ```ts
-// src/lib/ink.ts (new; types + pure helpers shared by viewer and tests)
+// src/lib/ink.ts (types + pure helpers shared by viewer and tests)
 interface InkDoc {
 	v: 1;
 	items: InkItem[]; // placed objects, drawn below the strokes, in array order
@@ -49,19 +50,27 @@ interface InkTile {
 	strokes: InkStroke[];
 }
 interface InkStroke {
-	id: string;
-	ink: string; // PencilKit ink type: pen | pencil | marker | monoline | fountainPen | …
+	id: string; // derived, see below
+	ink: string; // PKInk.InkType raw value without "com.apple.ink.": pen | pencil | marker | monoline | fountainpen | watercolor | crayon | …
 	color: string; // #rrggbbaa
-	t?: [number, number, number, number, number, number]; // affine transform, if not identity
-	pts: number[]; // flat control points: x, y, w, h, opacity, force, azimuth, altitude, time
+	seed?: number; // PKStroke.randomSeed (pencil texture)
+	t?: [number, number, number, number, number, number]; // affine transform a b c d tx ty, if not identity
+	pts: number[]; // flat control points: x, y, w, h, opacity, force, azimuth, altitude, time (9 per point)
 	mask?: string; // SVG path, only if the bitmap eraser left one (see M0)
+	// the app's own engine (`ink: 'cp'`, 2026-12-03; `pts` is then empty):
+	samples?: number[]; // flat raw samples: x, y, force (0…1), time (s since the stroke's start), 4 per sample
+	pen?: InkPen; // width, pressure, curve, thinning, streamline, spline, taperStart, taperEnd
+	z?: number; // drawing order across all tiles (higher on top), a stable number, not a position
 }
 ```
 
 - **Units**: points, y down, origin anywhere (negative coordinates allowed).
 - **Tiles**: 1024 pt grid; a stroke belongs to the tile of its bounding box's top-left corner. Tiles are storage units only (the app loads all of a note's tiles into one `PKDrawing`); they keep a save small (only changed tiles are uploaded, the note PATCH carries ids) and let the web viewer load what is visible.
-- **Tile blobs are immutable**: a changed tile is uploaded under a new id and the old file is deleted after the note PATCH succeeded. That fits `/files/[id]`'s `immutable` cache header and makes uploads idempotent retries.
-- `pts` are PencilKit's B-spline control points (`PKStrokePath`), so the app rebuilds strokes without loss; `w/h` already contain the pressure effect, so the web doesn't need to know PencilKit's ink model.
+- **Tile ids are content-addressed**: `<noteId>.<fnv1a-64 hex of the tile JSON>`. Blobs never change (fits `/files/[id]`'s `immutable` cache header), unchanged tiles are never uploaded again, a retried upload is a no-op. FNV instead of SHA so `CommonplaceKit` stays Foundation-only. Tiles no longer referenced are deleted after the note PATCH succeeded.
+- `pts` are PencilKit's uniform cubic B-spline control points (`PKStrokePath`), so the app rebuilds strokes without loss; `w/h` already contain the pressure effect, so the web doesn't need to know PencilKit's ink model. Numbers are rounded: x, y, w, h to 2 decimals, azimuth and altitude to 4 (the fountain pen's nib follows them), the rest to 3 (PencilKit keeps force to about 1e-3 and coordinates as Float32), `time` relative to the stroke start. M0 measures the size of a dense page.
+- **'cp' strokes** (own engine, §4a): the raw samples and the pen are stored, not a computed outline, so the app can keep editing them (the precise eraser, pen changes), and the web computes the same circles with `inkPoints()` in `src/lib/ink.ts`, a line-by-line port of `InkShape.points` (Swift computes in Float32, TS in doubles: ≤ 0.0002 pt apart on the shared fixture `tests/fixtures/ink/cp-tile.json` → `cp-points.json`, which `UPDATE_INK_FIXTURES=1 ios/CommonplaceKit/test.sh` rewrites). The web draws a stroke as one SVG path: a quad along the outer tangents per capsule and a circle where the line bends, all wound clockwise, so `nonzero` fills each spot once (as the iPad's max-coverage pass; translucent ink doesn't darken where capsules overlap). Samples are rounded as stored (x, y 0.01, force 0.001, time 0.1 ms) the moment a stroke ends on the iPad (`InkCoding.quantized`), so the iPad never shows what the note wouldn't reproduce. A stroke's id is a hash of what is stored, so unchanged tiles keep their content ids across saves and reloads.
+- **Stroke ids**: `PKStroke` has no identifier. The id is derived from `path.creationDate` + `randomSeed` (both survive lasso moves and the round trip) plus an index when the bitmap eraser split one stroke into several. M0 checks that they are unique.
+- `ink` is PencilKit's raw value; the web maps inks it doesn't know (new ones in iPadOS 26) to `pen`.
 - **PDFs** are stored once as the original file (not page JPEGs as in Excalidraw canvases): PDFKit draws them sharp at any zoom, the web uses the existing `pdfjs-dist`. Page placement reuses `PdfLayout`/`pdfLayout()` from `src/lib/canvas.ts` unchanged (same `pdf` shape as `customData.pdf`).
 
 ## 2. Server and web app changes (this repo)
@@ -69,82 +78,145 @@ interface InkStroke {
 Small and backwards compatible; old data needs no conversion.
 
 1. `src/lib/types.ts`: `type: 'md' | 'canvas' | 'deck' | 'ink'`, `ink?: InkDoc`.
-2. `src/routes/api/[coll]/[id]/+server.ts`: **version check**. `PATCH` with header `If-Match: <updatedAt>` answers `412` plus the current doc when it differs. No header = today's behaviour, so the web client is unaffected.
+2. `src/routes/api/[coll]/[id]/+server.ts`: **version check**. `PATCH` with header `If-Match: "<updatedAt>"` answers `412` plus the current doc when it differs. No header = today's behaviour, so the web client is unaffected.
 3. `src/lib/data.svelte.ts`: notes are loaded with `omit=content,scene`; add `ink`.
-4. `src/lib/server/db.ts` `indexers.notes`: body of an ink note = `ink.text` + text items.
-5. `src/lib/ink.ts`: types, `tileOf()`, `outline(stroke)` (variable-width outline from `pts` via `perfect-freehand`, which is already in the tree through Excalidraw; add it as a direct devDependency), `InkDoc` merge helper used later for web item editing.
-6. `src/lib/components/notes/InkViewer.svelte` (read-only): one transformed layer; pan/zoom with wheel + `touchMove()` from `canvas.ts`; items as DOM (`<img>`, pdfjs page canvases rendered when visible, `<iframe src="/embed/note/<id>">` for md notes, `<iframe>`/`<video>`/link for files); strokes as one `<svg>` per visible tile (marker ink = low opacity + `mix-blend-mode: multiply`). Refetches the note on tab focus.
-7. Wire-up: `notes/[id]/+page.svelte` (render `InkViewer`, no type toggle for ink), `FileIcon`/`FolderTree` icon, `NewNoteMenu` ("Ink note", creates an empty one), `embed/note/[id]` (ink note → its `text`), `CommandPalette` needs nothing (it goes by collection).
-8. **Native shell hooks** (only active inside the app, detected by `window.webkit?.messageHandlers?.planner`): `(app)/+layout.svelte` hides `AppSidebar`; opening an ink note posts `{ open: id }` to the app instead of showing the viewer.
-9. Docs: `MIGRATIONS.md` entry (new optional type and field, nothing to convert, replaced/deleted ink notes leave no orphan tiles but deleted notes keep their files like canvases do), `CLAUDE.md` architecture section, `README.md` paragraph on the app.
-10. Tests: `tests/server.test.ts` (412 path), `tests/logic.test.ts` (`tileOf`, `outline`), fixtures in `tests/fixtures/ink/` that the Swift tests read too.
+4. `src/lib/server/db.ts` `indexers.notes`: body of an ink note = `ink.text` + text items (`inkText()`).
+5. `src/lib/ink.ts`: types, `tileOf()`, `spline()` (samples of the B-spline), `outline(stroke)` (variable-width outline of the samples via `perfect-freehand`, already in the tree through Excalidraw; added as a direct devDependency), `inkText()`.
+6. **Module `ink`** (`requires: ['notes']`, `src/modules/ink/`): `module.ts` adds a `noteTypes` entry `{ type: 'ink', label: 'Ink note', editor: InkNote }`, which alone covers the "new" menus (`NewNoteMenu`, `FolderTree`), the editor on the note page and the "needs a module" fallback; no `fromMarkdown`, so the note page shows no type toggle. `InkViewer.svelte` (read-only): one transformed layer; pan/zoom with wheel + `touchMove()` from `canvas.ts`; items as DOM (`<img>`, pdfjs page canvases rendered when visible, `<iframe src="/embed/note/<id>">` for md notes, `<img>`/`<video>`/`<audio>`/link for files, `marked` for text boxes); strokes as one `<svg>` per visible tile (marker ink = low opacity + `mix-blend-mode: multiply`). Refetches the note on tab focus. `embed/note/[id]`: ink note → its `inkText()`.
+7. **Native shell hooks** (`src/lib/native.ts`: `inApp()` = `window.webkit?.messageHandlers?.commonplace` exists, `post(msg)`), only active inside the app: the `Switcher` is hidden (the native sidebar switches apps; the project focus menu stays), the notes tree column is hidden (the tree is native), `(app)/+layout.svelte` posts `{ apps: [{ label, href }] }` from `apps()` so the native sidebar follows the modules that are on, and `InkNote` posts `{ open: id }` instead of showing the viewer.
+8. Docs: `MIGRATIONS.md` entry (new optional type and field, nothing to convert; deleted notes keep their files like canvases do), `CLAUDE.md` architecture section, `README.md` paragraph on the app.
+9. Tests: `tests/server.test.ts` (412 path), `tests/logic.test.ts` (`tileOf`, `spline`, `outline`, `inkText`, `pdfLayout` against the shared fixture), fixtures in `tests/fixtures/ink/` that the Swift tests read too.
 
 ## 3. The app (`ios/`)
 
 ```
 ios/
-  Planner.xcodeproj            app target, iPadOS 17+, Swift 6, SwiftUI lifecycle
-  PlannerKit/                  local Swift package, Foundation only (also testable with `swift test` on Linux)
+  Commonplace.xcodeproj        app target, iPadOS 26, Swift 6; hand-written with synchronized folders
+  Local.example.xcconfig       copy to Local.xcconfig (gitignored): DEVELOPMENT_TEAM, bundle id prefix
+  CommonplaceKit/              local Swift package, Foundation only (`swift test` on macOS and Linux)
     Models.swift               Codable: Project, Folder, NoteMeta, InkDoc, InkItem, InkTile, InkStroke, FileMeta
     API.swift                  list/get/post/patch(ifMatch)/delete/upload/file over URLSession
-    Tiles.swift                tileOf, bucket strokes → tiles, digest per tile
+    Tiles.swift                tileOf, bucket strokes → tiles, tile ids (FNV)
     Merge.swift                3-way merge of InkDoc + tiles (base, local, remote)
     PdfLayout.swift            port of pdfLayout() (same fixtures as the TS tests)
     Store.swift                on-disk cache + outbox
   App/
-    PlannerApp.swift, Session.swift       server URL, login state, reachability
-    Sidebar.swift                         notes tree + Calendar / Tasks / Review / Settings entries
+    CommonplaceApp.swift, Session.swift   server URL, login state, reachability
+    Sidebar.swift                         notes tree + app entries from the web's app list
     WebScreen.swift                       WKWebView on the web app, message bridge
     InkScreen.swift, InkCanvas.swift      PKCanvasView wrapper, item layer, tool picker
     Items/                                ImageItem, PdfItem (PDFKit), NoteItem, FileItem, TextItem
     StrokeCoding.swift                    PKStroke ⇄ InkStroke
+    Spike.swift                           M0 checks (removed once answered)
 ```
 
-**Auth**: the first launch asks for the server URL and opens it in the web view; Authelia's login happens there. The session cookie is copied from `WKHTTPCookieStore` to `HTTPCookieStorage.shared` (and kept in sync), so `URLSession` calls pass the proxy. A 401 or a redirect to the Authelia host from the API brings the login sheet back; unsent edits stay in the outbox meanwhile.
+The project file uses Xcode 16+ synchronized folder groups, so a new Swift file needs no project edit.
 
-**Shell**: `NavigationSplitView`. Sidebar = projects → folders → notes and tree files (from `/api/projects|folders|files` and `/api/notes?omit=content,scene,ink`, cached for offline). Ink notes open natively; every other item and the Calendar/Tasks/Review/Settings entries load the matching web route in one shared `WKWebView` (`applicationNameForUserAgent = "PlannerApp"`). The bridge message `{ open: id }` from the web (search palette, project links) switches to the native canvas. Create/rename/move/delete of ink notes in the tree use the generic API.
+**Auth**: the first launch asks for the server URL and opens it in the web view; Authelia's login happens there. The session cookie is copied from `WKHTTPCookieStore` to `HTTPCookieStorage.shared` (and kept in sync), so `URLSession` calls pass the proxy. A 401 or a redirect to the Authelia host from the API brings the login sheet back; unsent edits stay in the outbox meanwhile. Against a dev server without Authelia (`bun run dev --host` on the Mac, reached as `<mac>.local`, allowed by `NSAllowsLocalNetworking`) there is simply no login.
+
+**Shell**: `NavigationSplitView`. Sidebar = projects → folders → notes and tree files (from `/api/projects|folders|files` and `/api/notes?omit=content,scene,ink`, cached for offline), plus the app entries (Calendar, Tasks, Mail, Review, Stats, Settings: whatever the web's `{ apps }` message lists, cached). Ink notes open natively; every other item and the app entries load the matching web route in one shared `WKWebView` (`applicationNameForUserAgent = "CommonplaceApp"`). The bridge message `{ open: id }` from the web (search palette, project links) switches to the native canvas. Create/rename/move/delete of notes in the tree use the generic API.
 
 **Canvas**:
 
-- `PKCanvasView` (a `UIScrollView`), `drawingPolicy = .pencilOnly`: the Pencil draws, fingers pan and pinch-zoom, palm rejection is the system's. A toggle allows finger drawing.
+- `PKCanvasView` (a `UIScrollView`), `drawingPolicy = .pencilOnly`: the Pencil draws, fingers pan and pinch-zoom, palm rejection is the system's. A toggle allows finger drawing (also needed in the Simulator).
 - Infinite: a very large fixed content area with the document origin in its centre (M0 checks PencilKit's behaviour at that size; fallback is a content area that grows and shifts the drawing).
 - Item layer: a view below the transparent canvas that follows its offset and zoom; PDF pages are tiled layers drawn by `PDFPage.draw`, images are image views, md notes are cards showing a cached snapshot of `/embed/note/<id>` (tapping one makes it a live web view, so the note is edited with the real markdown editor), other files use QuickLook thumbnails and open in QuickLook.
-- Tools: `PKToolPicker` (pens, pencil, marker, fountain pen, eraser, lasso, ruler, colours). Double tap, Pencil Pro squeeze and hover preview are handled by it according to the system settings; `UIPencilInteraction` is only added if a custom double-tap action is wanted.
+- Tools: `PKToolPicker` (all inks of iPadOS 26, eraser, lasso, ruler, colours). Double tap, Pencil Pro squeeze and hover preview are handled by it according to the system settings; `UIPencilInteraction` is only added if a custom double-tap action is wanted.
 - A "select" mode moves, resizes and deletes items; selecting a PDF group shows the layout panel (column / spread / row, scale, gap) and strokes lying on a page move along, as on the web.
 - Insert: Files picker (PDF, images, anything), Photos, camera/document scanner, drag and drop from other apps, and "Embed note" (note picker over the cached tree).
 - Undo/redo: PencilKit's `UndoManager`, item operations registered on the same one; three-finger gestures work as in Notes.
 
-**Saving** (debounced ~2 s, and on background/close): strokes are bucketed into tiles, tiles with a changed digest are written locally and queued; new media files are queued under their client-generated ids; then the note is PATCHed (`{ ink }`, `If-Match`). Local write first, network second.
+**Saving** (debounced ~2 s, and on background/close): strokes are bucketed into tiles, tiles whose id (content hash) changed are written locally and queued; new media files are queued under their client-generated ids; then the note is PATCHed with `{ ink }` only and `If-Match`. Local write first, network second.
 
-**Offline and conflicts**: per opened note the store keeps the last server version (base), the local version and the files. The outbox is replayed when `NWPathMonitor` reports a connection and on foreground. On `412` the app fetches the remote doc and merges three ways: items by id, tiles by key; a tile changed on both sides is merged per stroke id (local deletions since base are respected, local wins on the same stroke). Notes created offline get a client id and are POSTed later. A cached note whose `updatedAt` in the list differs is refreshed on open. Notes never opened are not available offline.
+**Offline and conflicts**: per opened note the store keeps the last server version (base), the local version and the files. The outbox is replayed when `NWPathMonitor` reports a connection and on foreground. On `412` the app fetches the remote doc and merges three ways: items by id, tiles by key; a tile changed on both sides is merged per stroke id (local deletions since base are respected, local wins on the same stroke). A 412 from a title change on the web merges trivially (remote `ink` = base) and is resent. Notes created offline get a client id and are POSTed later. A cached note whose `updatedAt` in the list differs is refreshed on open. Notes never opened are not available offline.
 
-**Search**: after a save, changed tiles are rendered to an image and run through Vision text recognition; the joined result goes to `ink.text`, so handwriting is found by the planner's search.
+**Search**: after a save, changed tiles are rendered to an image and run through Vision text recognition (languages en + de); the joined result goes to `ink.text`, so handwriting is found by Commonplace's search.
 
 ## 4. Milestones
 
-| #     | Content                                                                                                                                                                                                                                                                                          | Done when                                                                 |
-| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
-| M0    | Spikes on the Mac: huge `PKCanvasView` content + item layer under it while zooming; `PKStroke` → JSON → `PKStroke` round trip (all inks, lasso moves, bitmap eraser: does it leave masks?); cookie hand-over through Authelia; perfect-freehand outline of PencilKit points next to a screenshot | Each question has a yes/no and the format in §1 is confirmed or adjusted  |
-| M1    | Server + format (§2, items 1–5, 9, 10)                                                                                                                                                                                                                                                           | `bun run check && bun test && bun run build`                              |
-| M2    | Web viewer + wire-up (§2, items 6–8)                                                                                                                                                                                                                                                             | A hand-made fixture note shows in the browser, light and dark             |
-| M3    | App skeleton: server URL, login, API, tree, web screens, bridge                                                                                                                                                                                                                                  | Tree matches the web app; calendar usable inside the app                  |
-| M4    | Ink canvas online: draw, tools, tiles, save/load                                                                                                                                                                                                                                                 | A note written on the iPad shows in the web viewer after a reload         |
-| M5    | Items: images, PDF with layout, md note cards, files, text boxes                                                                                                                                                                                                                                 | Annotated PDF looks the same on both sides                                |
-| M6    | Offline cache, outbox, 412 merge                                                                                                                                                                                                                                                                 | Write in flight mode, reconnect, nothing lost; edit on two devices merges |
-| M7    | Handwriting search, PDF/image export of a note, polish                                                                                                                                                                                                                                           | Search for a handwritten word finds the note                              |
-| Later | Web editing of items (add/move/resize/delete, PATCH with `If-Match`)                                                                                                                                                                                                                             | –                                                                         |
+| #     | Content                                                                                                                                                                                                                                                                                                                                 | Done when                                                                 |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| M0    | Spikes on the iPad: huge `PKCanvasView` content + item layer under it while zooming; `PKStroke` → JSON → `PKStroke` round trip (all inks, lasso moves, bitmap eraser: does it leave masks? are derived stroke ids unique?), JSON size of a dense page; cookie hand-over through Authelia; perfect-freehand outline next to a screenshot | Each question has a yes/no and the format in §1 is confirmed or adjusted  |
+| M1    | Server + format (§2, items 1–5, 8, 9)                                                                                                                                                                                                                                                                                                   | `bun run check && bun test && bun run build`                              |
+| M2    | Web viewer + wire-up (§2, items 6–7)                                                                                                                                                                                                                                                                                                    | A hand-made fixture note shows in the browser, light and dark             |
+| M3    | App skeleton: server URL, login, API, tree, web screens, bridge                                                                                                                                                                                                                                                                         | Tree matches the web app; calendar usable inside the app                  |
+| M4    | Ink canvas online: draw, tools, tiles, save/load                                                                                                                                                                                                                                                                                        | A note written on the iPad shows in the web viewer after a reload         |
+| M5    | Items: images, PDF with layout, md note cards, files, text boxes                                                                                                                                                                                                                                                                        | Annotated PDF looks the same on both sides                                |
+| M6    | Offline cache, outbox, 412 merge                                                                                                                                                                                                                                                                                                        | Write in flight mode, reconnect, nothing lost; edit on two devices merges |
+| M7    | Handwriting search, PDF/image export of a note, polish                                                                                                                                                                                                                                                                                  | Search for a handwritten word finds the note                              |
+| Later | Web editing of items (add/move/resize/delete, PATCH with `If-Match`; brings an `InkDoc` merge helper to `ink.ts`)                                                                                                                                                                                                                       | –                                                                         |
+
+**M0 status (2026-11-29)**: in the iPad Simulator (Xcode 27.2, `ios/build.sh`, launch arguments `-demo -upload <server>`) and on Mac Catalyst:
+
+- The round trip is pixel-exact for pen, pencil, marker, fountainpen, monoline, watercolor and crayon (render bounds Δ 0, 0.0000% pixels differ). This holds for moved, rotated and scaled strokes, masks (SVG ⇄ path), seeds and creation dates. Split pieces get unique ids.
+- PencilKit keeps point coordinates as **Float32** and force to about 1e-3. Two consequences:
+  - Moved strokes are decoded back in canvas coordinates, not as small points plus a translation, which rendered about 2% of pixels differently.
+  - The canvas side stays ≤ 1M pt: near ±500k points are off by at most 1/64 pt, while at 5M it is 0.12 pt.
+- The fountain pen needs azimuth and altitude to 4 decimals.
+- The canvas with the item layer (image + PDFKit page in a `CATiledLayer`) follows scrolling.
+- The upload (tiles + `POST /api/notes`) works, and the web viewer draws the note in place, with the marker translucent and flat-ended like PencilKit's.
+- Storage cost: about 47 bytes of JSON per control point.
+- Raw ink names are lowercase (`fountainpen`).
+
+On the iPad (2026-11-29, dev server on the Mac):
+
+- 107 real Pencil strokes (pen, monoline, marker, one erased with the pixel eraser) round-trip pixel-exact. The eraser leaves a **mask** (the visible area) on the stroke and doesn't split it.
+- `secondaryScale` is ≠ 1 on real strokes but doesn't change how they render, so it isn't stored.
+- About 58 bytes of JSON per control point: a paragraph of 107 strokes made a 144 KB tile.
+- The upload and the web viewer work.
+
+What changed because of these runs:
+
+- Points of transformed and masked strokes are stored relative to the origin too (the mask shifted with them, the translation adjusted). A rounded rotation applied to points near 500 000 moved them by up to 0.25 pt.
+- The transform's a b c d are stored to 6 decimals, mask coordinates to 3.
+- The web viewer clips masked strokes (SVG `clipPath` with the stroke's transform) and opens on the group nearest the origin when the content is too far apart to fit legibly.
+
+Still open, on the iPad:
+
+- the textured inks (pencil, crayon, watercolor, fountain pen) and lasso rotations with the real Pencil (rotation and masks are checked with synthetic strokes in the Simulator);
+- zooming the huge canvas with a finger;
+- JSON size of a real dense page (at ~51 B per point, a full page of handwriting may reach ~1 MB per tile: then gzip or a denser encoding);
+- the Authelia cookie hand-over;
+- whether the missing pencil/crayon/watercolor textures on the web matter (if they do: the PNG-per-tile fallback in §5).
+
+## 4a. Ink lab: our own engine next to PencilKit (2026-12-03)
+
+Why: PencilKit's inks can't be changed (no own smoothing, pressure curve, taper or rendering), and Noteful, whose writing feel the user likes, has its own engine ("InfiniteStroke"). The lab answers whether an own engine can get close enough before anything else is built on it. Nothing in the format, server or web changed.
+
+- Open: "Ink lab" in the M0 spike's toolbar, or launch with `-lab` (`-labDemo` adds synthetic strokes for Simulator screenshots). Left = ours, right = PencilKit (ink from the toolbar menu, same width and colour, same ruled paper); "Only ours" hides PencilKit.
+- `CommonplaceKit/InkShape.swift` (tested in `swift test`): raw samples → smoothing of position and force (`streamline`), radius from force (`pressure`, `curve`) and speed (`thinning`), Catmull-Rom between samples, tapers by arc length (the end only once the pen lifts, the tip stays round while writing). Recomputed for every frame from the whole stroke, predicted samples included like real ones. This is what the web viewer would port to TS.
+- `App/Lab/InkView.swift`: Metal. At most one frame per display refresh and one on the GPU: a touch draws at once if that frame is free, else the display link or the end of the GPU frame draws it (the first version drew on every touch event and late-force update, waited for drawables and lagged badly). The live stroke grows in an `InkBuilder` (CommonplaceKit: stable points + a tail with the predicted samples, a late force replays from its sample; equal to `InkShape.points`, tested), since recomputing a long stroke costs ~9 ms per frame in a Debug build. Coalesced touches, predicted touches drawn ahead (`prediction`). A finished stroke stays an overlay until its late forces are in (≤ 0.3 s), then goes into the page texture once. A stroke = instanced capsules drawn as coverage with max blending (no seams, also translucent), then composited in its colour. Shaders are compiled at runtime from a string (no Metal toolchain download, `typecheck.sh` stays Swift-only). A setting change redraws all strokes with it.
+- `-labReplay` writes the demo strokes through the live path at 240 samples/s and prints the main-thread time per frame (Simulator, Debug: median 0.3 ms, p95 0.8 ms, one 10 ms frame for the first page).
+- **Pan and zoom** (2026-12-03, `App/Lab/InkCanvas.swift`): a transparent `UIScrollView` over the Metal view (1,000,000 pt content, document origin in the middle, zoom 0.1–8×, as in the M0 spike) takes the fingers (`allowedTouchTypes = [.direct]`; with "Fingers draw" panning needs two) and hands the Pencil's touches on to the ink view. Its offset and zoom are the ink view's `Camera` (`screen = doc · zoom + translate`); samples are stored in document points, converted with the camera of the moment they arrive. Nothing is rasterised ahead: finished strokes sit in a growing GPU buffer per 1024 pt tile (append-only thanks to settling; undo truncates; a late force or a settings change rebuilds tiles), and every frame draws the visible tiles with the camera, so ink is sharp at any zoom (at least half a pixel wide when zoomed out). The paper is drawn per pixel (rules every 32 document pt, faded out below ~40 %). A finger stroke that becomes a pan or pinch is dropped. The PencilKit side scrolls and zooms the same way, its paper follows. "100 %" resets both.
+- `-labStress` places ~1,200 handwriting-like strokes (140k segments, 4 tiles) and zooms 0.2× → 4× while panning for 4 s: Simulator, Debug: main thread median 0.11 ms, p95 0.26 ms; GPU median 0.17 ms; no frame over 8 ms. Then one stroke-eraser sweep diagonally through the page (~460 steps): 163 ms in total with the tile updates. `-labReplay` after the change: median 0.49 ms, p95 1.03 ms, real time.
+- **Eraser and lasso** (2026-12-03): the editing lives in `CommonplaceKit/InkDocument.swift` (tested): `DocStroke { id, samples, t: Affine, color }` are values, every change makes new ids (shape caches by id stay valid, undo/redo = earlier stroke arrays, at most 100 steps; a gesture is one step and only if it changed something). `Affine` is the format's `t` (a b c d tx ty). Stroke eraser = strokes whose capsules the circle touches; precise eraser = samples under the circle removed and the stroke split there, the new ends put on the smoothed line (`InkShape.trace`), so the ink that stays doesn't move. A grid of 256 pt cells + an id index make an eraser step look only at nearby strokes (full page, Debug: 1.3 → 0.3 ms per step). Lasso = strokes with ≥ 50 % of their points inside; the selection leaves the tiles and is drawn with its own affine (move, scale at the bottom-right handle, rotate at the top handle, any finger or the Pencil; the scroll view doesn't pan from it), baked into new strokes on lift; menu Delete / Duplicate / Colour. A finger tap elsewhere ends the selection. Pencil double tap / squeeze follow the system setting (switch to eraser / previous tool). Strokes have their own colour. The PencilKit side gets the same tool (`PKEraserTool` vector/bitmap, `PKLassoTool`). `-labEditDemo` shows a lasso → rotate → duplicate → recolour → precise erase in the Simulator.
+- **Saving** (2026-12-03, `App/Lab/LabSync.swift`, the cloud menu in the lab's toolbar): Save / Open the "Ink lab" note (id `ink-lab`) on the server set in the spike's Login test. Strokes → 'cp' strokes (`InkCoding` in CommonplaceKit) → tiles (`Tiles.bucket`, content ids); tiles already in the note aren't uploaded; the note's whole `ink` is PATCHed with `If-Match` (412 → read again, once), a missing note is POSTed; tiles no longer named are deleted afterwards. Open loads the 'cp' strokes of all tiles and takes the first stroke's pen (the lab draws everything with one pen). WebKit's cookie store may never answer while no web view has run in the launch (it then also held up the frame callbacks), so the cookie hand-over waits a second at most. Checked end to end against a scratch dev server: `-labSave <server>` (the edit demo, saved) and `-labOpen <server>` in the Simulator, the web viewer in Playwright's WebKit: same strokes, widths, cuts and colour order; opening again on the iPad gives the same picture.
+- **Drawing order, thin lines, sharp web zoom** (2026-12-03): every stroke has `z` (`DocStroke.z`, a creation sequence: new strokes and copies on top, moved/recoloured/cut ones keep theirs; saved as `InkStroke.z`, `load()` sorts by it), and both sides draw in that order, each stroke composited on its own (a translucent stroke doesn't darken over itself, but does over others). iPad: tiles keyed by position only and sorted by `z`; consecutive strokes of one opaque colour form a run (a translucent stroke is a run of its own), drawn as coverage + composite within the run's box on screen (scissor). On a device the whole frame is **one render pass**: attachment 1 is a memoryless coverage texture, each run wipes its box, draws its coverage and composites it by reading attachment 1 in the fragment shader (programmable blending), so nothing goes to memory between runs. The Simulator can't read render targets in a shader and uses two passes per run through a coverage texture instead (chosen at runtime: the one-pass pipelines fail to compile there). Rendered with the app's shader source on an M2 Pro: both ways give the same pixels; 118 runs on a 2048 px page take 0.53 ms (one pass) vs 12.2 ms (two passes per run). The selection floats on top while selected. Web: one SVG for all loaded strokes, sorted by `z` (PencilKit strokes, which have none, first, in tile order); radii are kept ≥ half a device pixel as on the iPad (`capsulePath(pts, minR)`, `minR = 0.5 / (zoom · devicePixelRatio)`); 150 ms after the zoom stops the SVG is rebuilt (`{#key settled}`), since the CSS-scaled layer otherwise stays rasterised at the old scale (blurry after zooming in). A joint gets its circle unless the neighbouring quads' edges meet there exactly. Checked: the edit demo's crossings (red over older black, black over red, highlighter over ink) are the same pixel-wise in the Simulator and in the web viewer (Playwright WebKit); the SVG is rebuilt after the zoom rests (headless WebKit doesn't show the blur itself, so that part is checked on the user's browser).
+- The bar at the bottom shows Pencil samples/s, touch → screen time (median, p95; `presentedTime − touch.timestamp`, device only: the Simulator SDK has no presented handler) and frames per stroke. "Copy settings" puts the pen as JSON on the pasteboard.
+- Presets: Ballpoint, Fountain pen, Felt tip, Brush. Settings persist in `UserDefaults` (`inkLab.settings`).
+
+To judge on the iPad: write the same words on both halves and in Noteful; tune; note the latency bar. Results:
+
+- 2026-12-03, after the frame pacing fix: "everything is perfect", on a par with Noteful and PencilKit. The first version (drawing on every touch event) lagged so much that it was unusable.
+- 240 Pencil samples/s; touch → screen median 19.9 ms, p95 20.3 ms (with prediction off, so the stroke shows ~2.4 frames at 120 Hz behind the pen tip, which didn't bother the user).
+- The pen that felt right is now `PenSettings()` (preset "Default"): width 2, pressure 0.25, curve 1.5, thinning 0.3, streamline 0.5, **no spline, no prediction, no tapers**. Tapers "snap" on lift (the end taper only exists once the pen is up), but the user doesn't like tapered strokes anyway, so that stays as is.
+- Outcome: an own engine is viable; the next steps (pan/zoom, eraser, storing raw-sample strokes in `src/lib/ink.ts` with `InkShape` ported to TS, lasso) wait for the user's go.
+
+Not built (only if the answer is yes): pan/zoom, eraser, lasso, textured inks, storing strokes (a second stroke kind of raw samples in `src/lib/ink.ts` and the web viewer).
 
 ## 5. Risks and open points
 
-- **No Mac in this dev environment**: the Swift code is written here but can only be built in Xcode. `PlannerKit` is Foundation-only so its tests run here with `nix shell nixpkgs#swift -c swift test`; everything UI is verified on the Mac/iPad (or the sessions for M0 and M3–M7 run on the Mac).
+- **Xcode**: development now happens on a Mac, but only the Command Line Tools are installed. `CommonplaceKit` tests run with them (`cd ios/CommonplaceKit && swift test`, Swift Testing); the app target needs Xcode 26. With Xcode, builds and Simulator runs can be driven from the terminal (`xcodebuild`, `simctl`); Pencil-specific behaviour (pressure, palm, squeeze, hover) is only checked on the iPad.
 - **Free Apple ID**: weekly re-install from Xcode; if that gets tiring, a paid account changes nothing in the code.
 - **Look on the web** differs from PencilKit (textured pencil, marker blending). If that matters, the fallback is a PNG per tile uploaded by the app beside the vector data.
 - **PencilKit limits**: zoom range and re-render behaviour of very large drawings; M0 decides whether one `PKDrawing` per note holds or the visible region has to be windowed.
-- **Server must be reachable over HTTPS** (App Transport Security); plain HTTP only works for local-network addresses with `NSAllowsLocalNetworking`.
+- **Server must be reachable over HTTPS** (App Transport Security); plain HTTP only works for local-network names with `NSAllowsLocalNetworking`.
+- **Tile metadata are `files` docs**, and the web client loads all `files` docs at startup (~150 B each). If that adds up, leave tile metas out of the client load.
 - Deleting an ink note leaves its tile and media files in `DATA_DIR/files`, as canvas notes do today (undo on the web needs them); a `scripts/gc-files.ts` can follow if it adds up.
 
 ## 6. Verification
 
 - Repo: `nix develop -c bun run check && bun test && bun run build`; Playwright run against a scratch `DATA_DIR` (port ≠ 5199, `127.0.0.1`): fixture ink note renders, pans/zooms, PDF page and embedded md note appear, tree shows the new type, search finds `ink.text`, PATCH with a stale `If-Match` returns 412.
-- `PlannerKit`: `swift test` (tiles, merge, pdfLayout, model decoding against `tests/fixtures/ink/`), runnable on NixOS.
+- `CommonplaceKit`: `swift test` (tiles, merge, pdfLayout, model decoding against `tests/fixtures/ink/`), runnable on macOS and NixOS.
+- App: `xcodebuild -project ios/Commonplace.xcodeproj -scheme Commonplace -destination 'generic/platform=iOS Simulator' build`.
 - iPad (manual, per milestone): pressure/tilt strokes, palm resting while writing, double tap and squeeze, finger pan/zoom during writing, insert PDF + relayout, edit an embedded md note, flight-mode edit then sync, same note open in the browser shows the result after focus.

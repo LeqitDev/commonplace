@@ -8,3 +8,6 @@ bun.lockb
 # Miscellaneous
 /static/
 static/fonts
+
+# Written by the CommonplaceKit tests (UPDATE_INK_FIXTURES=1 ios/CommonplaceKit/test.sh)
+tests/fixtures/ink/cp-*.json

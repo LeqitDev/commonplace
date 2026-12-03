@@ -33,6 +33,7 @@ More in [`screenshots/`](screenshots/) (task list, month view, project page, sea
 - **Tasks**: inbox, subtasks, status, priority, deadlines, estimates, recurrence, browser reminders. Drag them onto the calendar to schedule them.
 - **Notes**: a tree per project with folders and uploaded files. Markdown notes use our own live-preview editor (CodeMirror 6: tables, math via Typst, code highlighting, images, folding), with daily notes and templates.
 - **Canvas**: Excalidraw drawings with images, PDFs as drawable pages and embedded notes, plus a pen toolbar for the iPad.
+- **Ink notes** (in progress): handwritten notes from a native iPad app (PencilKit) on an endless canvas with PDFs, images and notes, shown read-only in the web app. See `docs/native_swift.md`.
 - **Flashcards**: decks with Typst-rendered cards, reviewed with FSRS scheduling.
 - **Mail**: IMAP / SMTP accounts (Gmail, iCloud, any IMAP server).
   - Keyboard triage, "later" times that show in the calendar, writing in markdown, tracked replies.
@@ -144,7 +145,7 @@ Corrected answers are kept with what the model was told (`triage_labels` in `com
 
 ### Modules: building and switching parts off
 
-The optional parts are modules: `calendar`, `tasks`, `mail`, `triage` (needs mail), `notes`, `cards` (flashcards, needs notes), `canvas` (needs notes) and `pomodoro`. Projects, search, settings and stats are always there.
+The optional parts are modules: `calendar`, `tasks`, `mail`, `triage` (needs mail), `notes`, `cards` (flashcards, needs notes), `canvas` (needs notes), `ink` (the viewer of the iPad app's notes, needs notes) and `pomodoro`. Projects, search, settings and stats are always there.
 
 - **Leave modules out of the image** with the `MODULES` build arg in `docker-compose.yml` (`all`, or a comma list such as `calendar,tasks,notes`), then `docker compose up -d --build`.
   - Left-out modules aren't in the bundle at all: a build without mail has no IMAP/SMTP code, one without canvas no Excalidraw.
@@ -154,6 +155,16 @@ The optional parts are modules: `calendar`, `tasks`, `mail`, `triage` (needs mai
 - **Switch built modules off** in Settings → General → Features. They disappear from the app switcher, the palette, the keys and the settings, and their syncing stops.
 
 Nothing is deleted either way: data of a left-out or switched-off module stays in the database and comes back with the module.
+
+### iPad app (ink notes)
+
+`ios/` holds a native iPad app (SwiftUI + PencilKit, iPadOS 26) that writes ink notes into the same notes tree and shows the rest of Commonplace in a web view. It is built and installed from Xcode 26 with a free Apple ID (installs run 7 days, then run it from Xcode again):
+
+1. Copy `ios/Local.example.xcconfig` to `ios/Local.xcconfig` and fill in your team id and a bundle id prefix (or pick your personal team under Signing & Capabilities once).
+2. Open `ios/Commonplace.xcodeproj`, choose the iPad as the destination, Run.
+3. On first launch, enter the server URL. Behind Authelia you log in inside the app; the API calls use that session. The server must be HTTPS, or a `.local` name on your network (e.g. `bun run dev --host` on your Mac).
+
+Status and plan: `docs/native_swift.md`.
 
 ### Nginx Proxy Manager + Authelia
 

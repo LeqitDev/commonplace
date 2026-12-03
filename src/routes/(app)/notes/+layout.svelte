@@ -10,6 +10,7 @@
 	import { fileDrop, moveItem, toggle, tree } from '#modules/notes/tree.svelte.ts';
 	import { ui } from '#lib/ui.svelte.ts';
 	import { cn } from '#lib/utils.ts';
+	import { inApp } from '#lib/native.ts';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import CalendarDays from '@lucide/svelte/icons/calendar-days';
 	import type { LayoutProps } from './$types';
@@ -62,7 +63,8 @@
 {/snippet}
 
 <div class="flex h-full min-h-0">
-	{#if !ui.focus}
+	<!-- in the iPad app the tree is native -->
+	{#if !ui.focus && !inApp()}
 		<aside class="flex w-75 shrink-0 flex-col border-r bg-panel">
 			<!-- the switcher sits on top of the tree -->
 			<div class="relative z-3 flex h-15 shrink-0 items-center gap-0.5 border-b pr-2.5 pl-3">

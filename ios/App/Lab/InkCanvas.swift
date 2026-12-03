@@ -1,0 +1,273 @@
+// Ink lab: pan, zoom and the editing overlay for our engine. A transparent UIScrollView lies over
+// the Metal view (as the item layer follows the PKCanvasView in the M0 spike): fingers pan and
+// pinch it with the system's momentum and bounce, its offset and zoom become the ink view's
+// camera, and the touches its gestures don't take (the Pencil, a finger on the selection, one
+// finger with "Fingers draw") go on to the ink view. Between the two lies the overlay (lasso,
+// selection frame with its handles, eraser circle); the selection's menu lies on top.
+import UIKit
+
+final class InkCanvas: UIView, UIScrollViewDelegate, UIPencilInteractionDelegate {
+	let ink = InkView()
+	private let overlay = OverlayView()
+	private let scroll = PencilScroll()
+	private let menu = SelectionMenu()
+	/// Stands for the document while zooming; never drawn.
+	private let zoomView = UIView()
+	static let side: CGFloat = 1_000_000
+	/// Where the document's (0,0) sits in the scroll view's content (at zoom 1).
+	static let origin = CGPoint(x: side / 2, y: side / 2)
+	private var placed = false
+	var onZoom: ((Double) -> Void)?
+	/// Pencil double tap or squeeze, with the system's preferred action.
+	var onPencilAction: ((UIPencilPreferredAction) -> Void)?
+
+	var fingers = false {
+		didSet {
+			ink.fingers = fingers
+			scroll.panGestureRecognizer.minimumNumberOfTouches = fingers ? 2 : 1
+		}
+	}
+
+	init() {
+		super.init(frame: .zero)
+		clipsToBounds = true
+		for v in [ink, overlay] as [UIView] {
+			v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+			addSubview(v)
+		}
+		overlay.isUserInteractionEnabled = false
+		zoomView.frame = CGRect(x: 0, y: 0, width: Self.side, height: Self.side)
+		zoomView.isUserInteractionEnabled = false  // hits land on the scroll view itself
+		scroll.addSubview(zoomView)
+		scroll.contentSize = zoomView.frame.size
+		scroll.minimumZoomScale = 0.1
+		scroll.maximumZoomScale = 8
+		scroll.backgroundColor = .clear
+		scroll.contentInsetAdjustmentBehavior = .never
+		scroll.showsHorizontalScrollIndicator = false
+		scroll.showsVerticalScrollIndicator = false
+		scroll.scrollsToTop = false
+		scroll.delaysContentTouches = false
+		scroll.delegate = self
+		scroll.ink = ink
+		scroll.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+		addSubview(scroll)
+		let fingersOnly = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+		scroll.panGestureRecognizer.allowedTouchTypes = fingersOnly
+		scroll.pinchGestureRecognizer?.allowedTouchTypes = fingersOnly
+		addSubview(menu)
+		menu.isHidden = true
+		menu.onDelete = { [ink] in ink.deleteSelection() }
+		menu.onDuplicate = { [ink] in ink.duplicateSelection() }
+		menu.onColor = { [ink] c in ink.recolorSelection(c) }
+		ink.onOverlay = { [weak self] in self?.refreshOverlay() }
+		let pencil = UIPencilInteraction()
+		pencil.delegate = self
+		addInteraction(pencil)
+	}
+
+	required init?(coder: NSCoder) { fatalError() }
+
+	override func layoutSubviews() {
+		super.layoutSubviews()
+		ink.frame = bounds
+		overlay.frame = bounds
+		scroll.frame = bounds
+		if !placed && bounds.width > 0 {
+			placed = true
+			reset()
+		}
+		refreshOverlay()
+	}
+
+	/// Zoom 1 with the document's (0,0) in the top-left corner.
+	func reset() {
+		scroll.setZoomScale(1, animated: false)
+		scroll.contentOffset = Self.origin
+		follow()
+	}
+
+	/// Sets the camera directly (stress test); the scroll view doesn't follow.
+	func setCamera(_ c: Camera) {
+		ink.camera = c
+		onZoom?(c.zoom)
+	}
+
+	private func follow() {
+		let z = Double(scroll.zoomScale)
+		let o = scroll.contentOffset
+		ink.camera = Camera(zoom: z, translate: SIMD2(Double(Self.origin.x) * z - Double(o.x), Double(Self.origin.y) * z - Double(o.y)))
+		onZoom?(z)
+	}
+
+	/// The overlay and the menu after a change of the camera, tool, lasso, eraser or selection.
+	private func refreshOverlay() {
+		let cam = ink.camera
+		let eraser = ink.eraserAt.map { (cam.toScreen($0), CGFloat(ink.eraserSize)) }
+		let frame = ink.selectionFrame()
+		overlay.update(lasso: ink.lasso.map(cam.toScreen), selection: frame, eraser: eraser)
+		guard let frame, !frame.dragging else {
+			menu.isHidden = true
+			return
+		}
+		let top = frame.quad.map(\.y).min() ?? 0
+		let midX = frame.quad.map(\.x).reduce(0, +) / 4
+		let size = menu.intrinsicContentSize
+		// above the rotate handle, or below the selection when there is no room
+		var y = min(top, frame.rotateHandle.y) - size.height - 14
+		if y < 8 { y = (frame.quad.map(\.y).max() ?? 0) + 14 }
+		menu.frame = CGRect(
+			x: min(max(midX - size.width / 2, 8), max(bounds.width - size.width - 8, 8)), y: y, width: size.width, height: size.height)
+		menu.isHidden = false
+	}
+
+	func viewForZooming(in scrollView: UIScrollView) -> UIView? { zoomView }
+	func scrollViewDidScroll(_ scrollView: UIScrollView) { follow() }
+	func scrollViewDidZoom(_ scrollView: UIScrollView) { follow() }
+
+	func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
+		onPencilAction?(UIPencilInteraction.preferredTapAction)
+	}
+
+	func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
+		if squeeze.phase == .ended { onPencilAction?(UIPencilInteraction.preferredSqueezeAction) }
+	}
+}
+
+/// Hands the touches its gestures leave alone (the Pencil, a finger on the selection, one
+/// finger with "Fingers draw") to the ink view.
+private final class PencilScroll: UIScrollView {
+	weak var ink: InkView?
+
+	override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+		if g === panGestureRecognizer, let ink, ink.hitsSelection(g.location(in: ink)) { return false }
+		return super.gestureRecognizerShouldBegin(g)
+	}
+
+	override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) { ink?.touchesBegan(touches, with: event) }
+	override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) { ink?.touchesMoved(touches, with: event) }
+	override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { ink?.touchesEnded(touches, with: event) }
+	override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { ink?.touchesCancelled(touches, with: event) }
+	override func touchesEstimatedPropertiesUpdated(_ touches: Set<UITouch>) { ink?.touchesEstimatedPropertiesUpdated(touches) }
+}
+
+/// Lasso path, selection frame and handles, eraser circle (screen points).
+private final class OverlayView: UIView {
+	private let lasso = CAShapeLayer()
+	private let frameLayer = CAShapeLayer()
+	private let handles = CAShapeLayer()
+	private let eraser = CAShapeLayer()
+	private let accent = UIColor.systemBlue.cgColor
+
+	override init(frame: CGRect) {
+		super.init(frame: frame)
+		for l in [lasso, frameLayer, handles, eraser] {
+			l.fillColor = nil
+			l.lineWidth = 1.5
+			layer.addSublayer(l)
+		}
+		lasso.strokeColor = accent
+		lasso.lineDashPattern = [6, 4]
+		lasso.fillColor = UIColor.systemBlue.withAlphaComponent(0.05).cgColor
+		frameLayer.strokeColor = accent
+		frameLayer.lineDashPattern = [6, 4]
+		handles.strokeColor = accent
+		handles.fillColor = UIColor.white.cgColor
+		eraser.strokeColor = UIColor.gray.cgColor
+		eraser.fillColor = UIColor.gray.withAlphaComponent(0.08).cgColor
+	}
+
+	required init?(coder: NSCoder) { fatalError() }
+
+	func update(lasso pts: [CGPoint], selection: SelectionFrame?, eraser at: (CGPoint, CGFloat)?) {
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		lasso.path = pts.count > 1 ? polygon(pts, close: false) : nil
+		if let s = selection {
+			frameLayer.path = polygon(s.quad, close: true)
+			let h = UIBezierPath()
+			let top = CGPoint(x: (s.quad[0].x + s.quad[1].x) / 2, y: (s.quad[0].y + s.quad[1].y) / 2)
+			h.move(to: top)
+			h.addLine(to: s.rotateHandle)
+			h.append(UIBezierPath(ovalIn: CGRect(x: s.rotateHandle.x - 7, y: s.rotateHandle.y - 7, width: 14, height: 14)))
+			h.append(UIBezierPath(ovalIn: CGRect(x: s.scaleHandle.x - 7, y: s.scaleHandle.y - 7, width: 14, height: 14)))
+			handles.path = h.cgPath
+		} else {
+			frameLayer.path = nil
+			handles.path = nil
+		}
+		if let (c, r) = at {
+			eraser.path = UIBezierPath(ovalIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)).cgPath
+		} else {
+			eraser.path = nil
+		}
+		CATransaction.commit()
+	}
+
+	private func polygon(_ pts: [CGPoint], close: Bool) -> CGPath {
+		let p = UIBezierPath()
+		p.move(to: pts[0])
+		for q in pts.dropFirst() { p.addLine(to: q) }
+		if close { p.close() }
+		return p.cgPath
+	}
+}
+
+/// Delete · Duplicate · Colour, above the selection.
+private final class SelectionMenu: UIView {
+	var onDelete: (() -> Void)?
+	var onDuplicate: (() -> Void)?
+	var onColor: (([Float]) -> Void)?
+	private let stack = UIStackView()
+
+	static let colors: [(String, [Float])] = [
+		("Black", [0.08, 0.08, 0.1, 1]), ("Blue", [0.1, 0.25, 0.75, 1]), ("Red", [0.8, 0.15, 0.15, 1]),
+		("Green", [0.1, 0.5, 0.3, 1]), ("Highlighter", [1, 0.85, 0.1, 0.4]),
+	]
+
+	override init(frame: CGRect) {
+		super.init(frame: frame)
+		backgroundColor = .secondarySystemBackground
+		layer.cornerRadius = 18
+		layer.shadowColor = UIColor.black.cgColor
+		layer.shadowOpacity = 0.12
+		layer.shadowRadius = 8
+		layer.shadowOffset = CGSize(width: 0, height: 2)
+		stack.axis = .horizontal
+		stack.spacing = 4
+		stack.translatesAutoresizingMaskIntoConstraints = false
+		addSubview(stack)
+		NSLayoutConstraint.activate([
+			stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+			stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+			stack.topAnchor.constraint(equalTo: topAnchor),
+			stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+		])
+		stack.addArrangedSubview(button("Delete", "trash") { [weak self] in self?.onDelete?() })
+		stack.addArrangedSubview(button("Duplicate", "plus.square.on.square") { [weak self] in self?.onDuplicate?() })
+		let colour = button("Colour", "paintpalette") {}
+		colour.menu = UIMenu(children: Self.colors.map { name, c in
+			UIAction(title: name, image: UIImage(systemName: "circle.fill")?.withTintColor(
+				UIColor(red: CGFloat(c[0]), green: CGFloat(c[1]), blue: CGFloat(c[2]), alpha: 1), renderingMode: .alwaysOriginal)
+			) { [weak self] _ in self?.onColor?(c) }
+		})
+		colour.showsMenuAsPrimaryAction = true
+		stack.addArrangedSubview(colour)
+	}
+
+	required init?(coder: NSCoder) { fatalError() }
+
+	override var intrinsicContentSize: CGSize {
+		let s = stack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+		return CGSize(width: s.width + 16, height: 36)
+	}
+
+	private func button(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> UIButton {
+		var c = UIButton.Configuration.plain()
+		c.title = title
+		c.image = UIImage(systemName: icon)
+		c.imagePadding = 4
+		c.buttonSize = .small
+		return UIButton(configuration: c, primaryAction: UIAction { _ in action() })
+	}
+}

@@ -31,6 +31,29 @@ describe('document store', () => {
 		expect(db.remove('tasks', t.id)?.title).toBe('Buy groceries');
 		expect(db.search('groceries')).toHaveLength(0);
 	});
+	test('If-Match version check (iPad app): stale versions conflict, no header never does', () => {
+		const n = db.put('notes', { id: '', title: 'ink', type: 'ink' });
+		expect(db.conflict('notes', n.id, null)).toBeNull();
+		expect(db.conflict('notes', n.id, `"${n.updatedAt}"`)).toBeNull();
+		expect(db.conflict('notes', n.id, n.updatedAt)).toBeNull();
+		expect(db.conflict('notes', n.id, '"2000-01-01T00:00:00.000Z"')?.id).toBe(n.id);
+		expect(db.conflict('notes', 'missing', '"x"')).toBeNull(); // the patch answers 404
+	});
+	test('ink notes are found by their handwriting and text boxes', () => {
+		const n = db.put('notes', {
+			id: '',
+			title: 'Sketch',
+			type: 'ink',
+			ink: {
+				v: 1,
+				tiles: {},
+				text: 'quarterly roadmap',
+				items: [{ id: 'a', kind: 'text', x: 0, y: 0, w: 1, h: 1, text: 'zeppelin' }]
+			}
+		});
+		expect(db.search('roadmap')[0].id).toBe(n.id);
+		expect(db.search('zeppelin')[0].id).toBe(n.id);
+	});
 	test('snippets are HTML-escaped', () => {
 		db.put('events', {
 			id: 'x',

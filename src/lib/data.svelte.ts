@@ -80,7 +80,7 @@ export class Coll<T extends Doc> {
 export const db = {
 	projects: new Coll<Project>('projects'),
 	folders: new Coll<Folder>('folders'),
-	notes: new Coll<Note>('notes', 'content,scene'),
+	notes: new Coll<Note>('notes', 'content,scene,ink'),
 	tasks: new Coll<Task>('tasks'),
 	events: new Coll<CalEvent>('events'),
 	categories: new Coll<Category>('categories'),

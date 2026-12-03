@@ -1,0 +1,410 @@
+import Foundation
+import Testing
+
+@testable import CommonplaceKit
+
+/// tests/fixtures/ink in the repo (shared with tests/logic.test.ts).
+private func fixture(_ name: String) throws -> Data {
+	let repo = URL(fileURLWithPath: #filePath)
+		.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+		.deletingLastPathComponent().deletingLastPathComponent()
+	return try Data(contentsOf: repo.appending(path: "tests/fixtures/ink/\(name)"))
+}
+
+@Test func noteFixtureDecodesAndRoundTrips() throws {
+	let note = try JSONDecoder().decode(Note.self, from: fixture("note.json"))
+	let ink = try #require(note.ink)
+	#expect(note.type == "ink")
+	#expect(ink.items.count == 5)
+	#expect(ink.tiles["0,0"] == "ink-fixture.tile00")
+	guard case .pdf(_, let pdf) = ink.items[2].content else { Issue.record("no pdf"); return }
+	#expect(pdf.page == 0 && pdf.layout.scale == 0.5)
+	let again = try JSONDecoder().decode(InkDoc.self, from: JSONEncoder().encode(ink))
+	#expect(again == ink)
+}
+
+@Test func tileFixtureBucketsIntoItsCell() throws {
+	let tile = try JSONDecoder().decode(InkTile.self, from: fixture("tile-0,0.json"))
+	#expect(tile.strokes.count == 5)
+	let buckets = Tiles.bucket(tile.strokes)
+	#expect(Array(buckets.keys) == ["0,0"])
+	#expect(buckets["0,0"]?.strokes.map(\.id) == tile.strokes.map(\.id))
+	let moved = tile.strokes.first { $0.t != nil }!
+	#expect(Tiles.box(moved).x > 170)
+}
+
+@Test func cellKeys() {
+	#expect(Tiles.key(0, 0) == "0,0")
+	#expect(Tiles.key(1023.9, 1024) == "0,1")
+	#expect(Tiles.key(-0.5, -1025) == "-1,-2")
+}
+
+@Test func tileIdsFollowTheContent() throws {
+	let tile = try JSONDecoder().decode(InkTile.self, from: fixture("tile-0,0.json"))
+	let a = Tiles.id(note: "n", data: try Tiles.data(tile))
+	#expect(a == Tiles.id(note: "n", data: try Tiles.data(tile)))
+	#expect(a.hasPrefix("n.") && a.count == 18)
+	var changed = tile
+	changed.strokes[0].color = "#000000ff"
+	#expect(a != Tiles.id(note: "n", data: try Tiles.data(changed)))
+}
+
+@Test func quantizing() {
+	let s = InkStroke(
+		id: "s", ink: "pen", color: "#000000ff",
+		pts: [1.23456, 2.0049, 3.333, 4.5, 0.12345, 1.0001, 0.785398, 1.047197, 0.01666])
+	#expect(s.quantized.pts == [1.23, 2, 3.33, 4.5, 0.123, 1, 0.7854, 1.0472, 0.017])
+	var r = s
+	r.t = [0.978030764, 0.208443766, -0.208443766, 0.978030764, 500123.45678, -0.0004]
+	#expect(r.quantized.t == [0.978031, 0.208444, -0.208444, 0.978031, 500123.457, -0.0])
+}
+
+private struct PdfCase: Decodable {
+	struct Page: Decodable { var w: Double; var h: Double }
+	var pages: [Page]
+	var layout: PdfLayout
+	var rects: [PageRect]
+}
+
+@Test func pdfLayoutMatchesTheWeb() throws {
+	for c in try JSONDecoder().decode([PdfCase].self, from: fixture("pdf-layout.json")) {
+		#expect(c.layout.rects(c.pages.map { ($0.w, $0.h) }) == c.rects, "\(c.layout)")
+	}
+}
+
+// MARK: ink lab stroke shape
+
+private func line(_ n: Int, force: Float = 0.5) -> [InkSample] {
+	(0..<n).map { i in
+		InkSample(p: SIMD2(Float(i) * 3, sin(Float(i) / 4) * 20), force: force, t: Double(i) / 240)
+	}
+}
+
+@Test func finishedStrokeEndsAtTheRawLastSample() {
+	var pen = PenSettings()
+	pen.streamline = 0.8
+	let samples = line(40)
+	let open = InkShape.points(samples, settings: pen)
+	let done = InkShape.points(samples, settings: pen, final: true)
+	#expect(done.last?.p == samples.last?.p)
+	#expect(open.last?.p != samples.last?.p)  // smoothing lags behind while writing
+}
+
+@Test func tapersGoToNothingAndTheTipStaysRoundWhileWriting() {
+	var pen = PenSettings()
+	pen.spline = true
+	pen.taperStart = 10
+	pen.taperEnd = 10
+	let samples = line(60)
+	let done = InkShape.points(samples, settings: pen, final: true)
+	#expect(done.first!.r < 0.01 && done.last!.r < 0.01)
+	#expect(done[done.count / 2].r > 0.5)
+	let open = InkShape.points(samples, settings: pen)
+	#expect(open.first!.r < 0.01 && open.last!.r > 0.5)
+}
+
+@Test func predictedSamplesAreTreatedLikeRealOnes() {
+	var pen = PenSettings()
+	pen.prediction = true
+	let samples = line(50)
+	let whole = InkShape.points(samples, settings: pen)
+	let split = InkShape.points(Array(samples[..<40]), predicted: Array(samples[40...]), settings: pen)
+	#expect(whole == split)
+	var off = pen
+	off.prediction = false
+	#expect(InkShape.points(Array(samples[..<40]), predicted: Array(samples[40...]), settings: off)
+		== InkShape.points(Array(samples[..<40]), settings: off))
+}
+
+@Test func splineStepsStayShort() {
+	var pen = PenSettings()
+	pen.spline = true
+	pen.streamline = 0
+	let pts = InkShape.points(line(30), settings: pen, final: true)
+	for (a, b) in zip(pts, pts.dropFirst()) {
+		let d = ((a.p - b.p) * (a.p - b.p)).sum().squareRoot()
+		#expect(d <= InkShape.step(min(a.r, b.r)) * 1.6)
+	}
+}
+
+@Test func noStreamlineNoSplineGivesTheRawPoints() {
+	var pen = PenSettings()
+	pen.streamline = 0
+	pen.spline = false
+	let samples = line(20)
+	#expect(InkShape.points(samples, settings: pen, final: true).map(\.p) == samples.map(\.p))
+}
+
+@Test func pressureWidensFirmStrokes() {
+	var pen = PenSettings()
+	pen.pressure = 1
+	pen.thinning = 0
+	let soft = InkShape.points(line(10, force: 0.1), settings: pen)
+	let firm = InkShape.points(line(10, force: 0.9), settings: pen)
+	#expect(firm[5].r > soft[5].r * 2)
+}
+
+@Test func builderMatchesTheWholeComputation() {
+	for spline in [true, false] {
+		for taper: Float in [0, 15] {
+			var pen = PenSettings.presets[2].pen
+			pen.spline = spline
+			pen.taperStart = taper
+			let samples = line(80)
+			var b = InkBuilder(settings: pen)
+			for (i, x) in samples.enumerated() {
+				b.append(x)
+				if i % 7 == 0 {
+					let k = i + 1
+					let predicted = Array(samples[k..<min(k + 3, samples.count)])
+					#expect(b.stable + b.tail(predicted) == InkShape.points(Array(samples[..<k]), predicted: predicted, settings: pen))
+				}
+			}
+			// late forces, replayed
+			var changed = samples
+			for i in stride(from: 60, to: 80, by: 3) {
+				changed[i].force = 0.9
+				b.setForce(0.9, at: i)
+			}
+			#expect(b.samples == changed)
+			#expect(b.stable + b.tail() == InkShape.points(changed, settings: pen))
+		}
+	}
+}
+
+// MARK: ink document (lab eraser and lasso)
+
+private func plainPen() -> PenSettings {
+	var pen = PenSettings()
+	pen.thinning = 0
+	pen.spline = false
+	pen.streamline = 0.5
+	return pen
+}
+
+/// A horizontal line of samples 3 pt apart starting at `at`.
+private func row(_ n: Int, at: SIMD2<Float>) -> [InkSample] {
+	(0..<n).map { i in InkSample(p: at + SIMD2(Float(i) * 3, sin(Float(i) / 3)), force: 0.3 + Float(i % 5) / 10, t: Double(i) / 240) }
+}
+
+@Test func affineComposesAndInverts() {
+	let p = SIMD2<Float>(3, -2)
+	let m = Affine.rotate(0.7, about: SIMD2(10, 5)).then(.scale(2, about: SIMD2(1, 1))).then(.translate(SIMD2(4, 9)))
+	let back = m.then(m.inverse).apply(p)
+	#expect(abs(back.x - p.x) < 1e-4 && abs(back.y - p.y) < 1e-4)
+	#expect(abs(m.scale - 2) < 1e-5)
+	let r = Affine.rotate(.pi / 2, about: .zero).apply(SIMD2(1, 0))
+	#expect(abs(r.x) < 1e-6 && abs(r.y - 1) < 1e-6)
+	#expect(Affine.scale(3, about: SIMD2(1, 1)).apply(SIMD2(2, 1)) == SIMD2(4, 1))
+}
+
+@Test func pointInPolygon() {
+	let square: [SIMD2<Float>] = [SIMD2(0, 0), SIMD2(10, 0), SIMD2(10, 10), SIMD2(0, 10)]
+	#expect(InkGeometry.inside(SIMD2(5, 5), square))
+	#expect(!InkGeometry.inside(SIMD2(15, 5), square))
+	#expect(!InkGeometry.inside(SIMD2(-1, -1), square))
+}
+
+@Test func strokeEraserRemovesOnlyTouchedStrokes() {
+	let doc = InkDocument(settings: plainPen())
+	let a = doc.add(row(20, at: SIMD2(0, 0)), color: [0, 0, 0, 1])
+	let b = doc.add(row(20, at: SIMD2(0, 100)), color: [0, 0, 0, 1])
+	doc.beginGesture()
+	#expect(doc.eraseStrokes(at: SIMD2(30, 1), radius: 5))
+	#expect(!doc.eraseStrokes(at: SIMD2(30, 50), radius: 5))
+	doc.endGesture()
+	#expect(doc.strokes.map(\.id) == [b])
+	#expect(doc.undo())
+	#expect(doc.strokes.map(\.id) == [a, b])
+}
+
+@Test func preciseEraserCutsAndKeepsTheRestInPlace() {
+	let pen = plainPen()
+	let doc = InkDocument(settings: pen)
+	let samples = row(40, at: SIMD2(0, 0))
+	let id = doc.add(samples, color: [0, 0, 0, 1])
+	let before = doc.shape(id)
+	#expect(doc.eraseCut(at: SIMD2(60, 0), radius: 4))
+	#expect(doc.strokes.count == 2)
+	// the pieces keep the original's points (but next to the cut, where a piece's end is placed
+	// on the smoothed line) and nothing of them is left under the eraser
+	let first = doc.shape(doc.strokes[0].id), second = doc.shape(doc.strokes[1].id)
+	for p in first.dropLast(2) { #expect(before.contains(p)) }
+	for p in second.dropLast() { #expect(before.contains(p)) }  // its own end is the stroke's raw end
+	#expect(second.last == before.last)
+	#expect(!(first + second).contains { abs($0.p.x - 60) < 4 })
+	// a cut at the very end only shortens
+	let doc2 = InkDocument(settings: pen)
+	doc2.add(samples, color: [0, 0, 0, 1])
+	doc2.eraseCut(at: samples.last!.p, radius: 2)
+	#expect(doc2.strokes.count == 1 && doc2.strokes[0].samples.count < samples.count)
+}
+
+@Test func lassoSelectsByMajorityOfPoints() {
+	let doc = InkDocument(settings: plainPen())
+	let inside = doc.add(row(10, at: SIMD2(10, 10)), color: [0, 0, 0, 1])
+	let half = doc.add(row(40, at: SIMD2(10, 30)), color: [0, 0, 0, 1])  // 10…127: mostly outside a 0…40 lasso
+	_ = doc.add(row(10, at: SIMD2(200, 200)), color: [0, 0, 0, 1])
+	let lasso: [SIMD2<Float>] = [SIMD2(0, 0), SIMD2(40, 0), SIMD2(40, 50), SIMD2(0, 50)]
+	let sel = doc.select(lasso: lasso)
+	#expect(sel.contains(inside) && !sel.contains(half) && sel.count == 1)
+}
+
+@Test func transformDuplicateRecolourMakeNewStrokes() {
+	let doc = InkDocument(settings: plainPen())
+	let id = doc.add(row(10, at: SIMD2(0, 0)), color: [0, 0, 0, 1])
+	let base = doc.shape(id)
+	let moved = doc.transform([id], by: .scale(2, about: .zero))
+	#expect(moved.count == 1 && moved[0] != id)
+	let pts = doc.shape(moved[0])
+	#expect(pts.count == base.count)
+	#expect(abs(pts[3].p.x - base[3].p.x * 2) < 1e-4 && abs(pts[3].r - base[3].r * 2) < 1e-4)
+	let copies = doc.duplicate(moved, offset: SIMD2(5, 5))
+	#expect(doc.strokes.count == 2 && doc.strokes.last?.id == copies[0])
+	let blue = doc.recolor(copies, [0, 0, 1, 1])
+	#expect(doc.strokes.last?.color == [0, 0, 1, 1] && doc.strokes.last?.id == blue[0])
+	// recomputed from samples matches the mapped cache
+	let fresh = InkDocument(settings: plainPen())
+	let f = fresh.add(doc.strokes[1].samples, color: [0, 0, 1, 1], t: doc.strokes[1].t)
+	let a = fresh.shape(f), b = doc.shape(blue[0])
+	#expect(a.count == b.count && zip(a, b).allSatisfy { abs($0.p.x - $1.p.x) < 1e-3 && abs($0.r - $1.r) < 1e-4 })
+}
+
+@Test func gesturesAreOneUndoStepAndRedoRestores() {
+	let doc = InkDocument(settings: plainPen())
+	doc.add(row(10, at: SIMD2(0, 0)), color: [0, 0, 0, 1])
+	doc.add(row(10, at: SIMD2(0, 20)), color: [0, 0, 0, 1])
+	let after2 = doc.strokes
+	doc.beginGesture()
+	doc.endGesture()
+	doc.beginGesture()
+	doc.eraseStrokes(at: SIMD2(10, 0), radius: 3)
+	doc.eraseStrokes(at: SIMD2(10, 20), radius: 3)
+	doc.endGesture()
+	#expect(doc.strokes.isEmpty)
+	#expect(doc.undo())
+	#expect(doc.strokes == after2)
+	#expect(doc.redo())
+	#expect(doc.strokes.isEmpty)
+	#expect(doc.undo() && doc.undo() && doc.strokes.count == 1)
+}
+
+// MARK: own-engine strokes in the format (shared with tests/logic.test.ts)
+
+/// Strokes with different pens, one transformed and coloured, as the fixture tile holds them.
+private func fixtureDoc() -> (InkDocument, [PenSettings]) {
+	var pens: [PenSettings] = [PenSettings()]
+	var b = PenSettings.presets[2].pen  // fountain: spline, tapers, pressure
+	b.prediction = false
+	pens.append(b)
+	var c = PenSettings.presets[4].pen  // brush: strong thinning and curve
+	c.prediction = false
+	pens.append(c)
+	let doc = InkDocument()
+	var list: [(samples: [InkSample], t: Affine, color: [Float], z: Int?)] = []
+	for k in 0..<3 {
+		let n = 90 + k * 30
+		let samples = (0..<n).map { i -> InkSample in
+			let u = Float(i) / Float(n - 1)
+			let a = u * Float(3 + k) * .pi
+			// uneven pace, as a hand: slow at the ends
+			let t = Double(i) / 240 + Double(sin(u * .pi)) * 0.05
+			return InkSample(
+				p: SIMD2(20 + u * 300 + sin(a) * 14, 40 + Float(k) * 90 + cos(a * 1.3) * 18), force: 0.15 + 0.7 * sin(u * .pi) * u,
+				t: t)
+		}
+		let t: Affine = k == 2 ? Affine.rotate(0.3, about: SIMD2(150, 220)).then(.scale(1.5, about: .zero)) : .identity
+		list.append((InkCoding.quantized(samples), t, k == 1 ? [0.1, 0.25, 0.75, 1] : [0.08, 0.08, 0.1, 1], nil))
+	}
+	doc.load(list)
+	return (doc, pens)
+}
+
+private func fixtureURL(_ name: String) -> URL {
+	URL(fileURLWithPath: #filePath)
+		.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+		.deletingLastPathComponent().deletingLastPathComponent()
+		.appending(path: "tests/fixtures/ink/\(name)")
+}
+
+/// The stored tile and the circles each stroke must give (Swift's `InkShape.points` with `t`).
+/// `UPDATE_INK_FIXTURES=1 ./test.sh` writes them; otherwise they are checked.
+@Test func ownStrokesMatchTheSharedFixture() throws {
+	let (doc, pens) = fixtureDoc()
+	let stored = zip(doc.strokes, pens).map { InkCoding.encode($0, pen: $1) }
+	let tile = InkTile(strokes: stored)
+	let expected: [[[Double]]] = stored.map { s in
+		let d = InkCoding.decode(s)!
+		let k = d.t.scale
+		return InkShape.points(d.samples, settings: d.pen, final: true).map { p in
+			let q = d.t.apply(p.p)
+			return [Double(q.x), Double(q.y), Double(p.r * k)].map { ($0 * 1e4).rounded() / 1e4 }
+		}
+	}
+	if ProcessInfo.processInfo.environment["UPDATE_INK_FIXTURES"] != nil {
+		try Tiles.data(tile).write(to: fixtureURL("cp-tile.json"))
+		let e = JSONEncoder()
+		e.outputFormatting = [.sortedKeys]
+		try e.encode(expected).write(to: fixtureURL("cp-points.json"))
+	}
+	let saved = try JSONDecoder().decode(InkTile.self, from: Data(contentsOf: fixtureURL("cp-tile.json")))
+	#expect(saved == tile)
+	let points = try JSONDecoder().decode([[[Double]]].self, from: Data(contentsOf: fixtureURL("cp-points.json")))
+	#expect(points == expected)
+}
+
+@Test func ownStrokesRoundTrip() {
+	let (doc, pens) = fixtureDoc()
+	for (st, pen) in zip(doc.strokes, pens) {
+		let s = InkCoding.encode(st, pen: pen)
+		let d = InkCoding.decode(s)!
+		#expect(d.samples == st.samples)  // quantized samples survive exactly
+		#expect(d.color.enumerated().allSatisfy { abs($1 - st.color[$0]) < 0.003 })
+		#expect(d.pen.width == pen.width && d.pen.spline == pen.spline && d.pen.taperEnd == pen.taperEnd)
+		#expect(abs(d.t.a - st.t.a) < 1e-5 && abs(d.t.tx - st.t.tx) < 1e-3)
+		// same stroke, same id; another colour, another id
+		#expect(InkCoding.encode(st, pen: pen).id == s.id)
+		var other = st
+		other.color = [1, 0, 0, 1]
+		#expect(InkCoding.encode(other, pen: pen).id != s.id)
+		// the tile box covers the drawn shape
+		let b = Tiles.box(s)
+		for p in doc.shape(st.id) where pen == doc.settings {
+			#expect(Double(p.p.x) >= b.x && Double(p.p.x) <= b.x + b.w)
+		}
+	}
+	#expect(InkCoding.hex([1, 0.5, 0, 1]) == "#ff8000ff")
+	#expect(InkCoding.color("#ff8000ff") == [1, Float(128) / 255, 0, 1])
+}
+
+@Test func partialInkDocDecodes() throws {
+	let doc = try JSONDecoder().decode(InkDoc.self, from: Data(#"{"tiles":{"0,0":"a.b"}}"#.utf8))
+	#expect(doc.v == 1 && doc.items.isEmpty && doc.tiles == ["0,0": "a.b"])
+}
+
+@Test func drawingOrderSurvivesEditsAndSaving() {
+	let doc = InkDocument(settings: plainPen())
+	let a = doc.add(row(10, at: SIMD2(0, 0)), color: [0, 0, 0, 1])
+	let b = doc.add(row(10, at: SIMD2(0, 20)), color: [1, 0, 0, 1])
+	let za = doc.strokes[0].z, zb = doc.strokes[1].z
+	#expect(za < zb)
+	let moved = doc.transform([a], by: .translate(SIMD2(5, 5)))
+	#expect(doc.strokes[0].id == moved[0] && doc.strokes[0].z == za)  // keeps its place
+	let copy = doc.duplicate([b], offset: SIMD2(1, 1))
+	#expect(doc.strokes.last?.id == copy[0] && doc.strokes.last!.z > zb)
+	doc.eraseCut(at: SIMD2(13.5, 5), radius: 2)  // cuts the moved one in two
+	#expect(doc.strokes.filter { $0.z == za }.count == 2)
+	// saved and opened shuffled: the order comes back
+	let stored = doc.strokes.map { InkCoding.encode($0, pen: doc.settings) }
+	#expect(stored.map(\.z) == doc.strokes.map(\.z))
+	let back = InkDocument(settings: plainPen())
+	back.load(stored.reversed().map { s in
+		let d = InkCoding.decode(s)!
+		return (d.samples, d.t, d.color, d.z)
+	})
+	#expect(back.strokes.map(\.z) == doc.strokes.map(\.z))
+	#expect(back.strokes.map(\.color) == doc.strokes.map(\.color))
+	// new strokes go on top of what was loaded
+	back.add(row(3, at: .zero), color: [0, 0, 0, 1])
+	#expect(back.strokes.last!.z > doc.strokes.map(\.z).max()!)
+}
