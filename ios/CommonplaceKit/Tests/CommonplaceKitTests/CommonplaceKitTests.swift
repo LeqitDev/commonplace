@@ -490,3 +490,17 @@ private func pages(_ n: Int, w: Double = 100, h: Double = 140) -> [GridPage] {
 	#expect(c[2].cell == PageRect(x: 124, y: 164, width: 100, height: 194))
 	#expect(c[1].band == PageRect(x: 0, y: 164, width: 224, height: 194))
 }
+
+@Test func cellsOfOldLayoutsContainTheirRects() {
+	let ps = pages(5)
+	for kind in [PdfLayout.Kind.column, .row, .spread] {
+		var l = PdfLayout.default
+		l.layout = kind
+		let r = l.gridRects(ps)
+		let c = l.gridCells(ps)
+		for i in ps.indices {
+			let (a, b) = (c[i].cell, r[i])
+			#expect(a.x <= b.x && a.y <= b.y && a.x + a.width >= b.x + b.width && a.y + a.height >= b.y + b.height)
+		}
+	}
+}

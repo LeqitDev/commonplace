@@ -32,14 +32,27 @@ extension PdfLayout {
 	}
 
 	public func gridCells(_ pages: [GridPage]) -> [GridCell] {
-		lay(pages).map { GridCell(line: $0.line, cell: $0.cell, band: $0.band) }
+		if layout == .spread { return spreadCells(pages) }
+		return lay(pages).map { GridCell(line: $0.line, cell: $0.cell, band: $0.band) }
+	}
+
+	/** Spreads: each page's rect grown by the gutter below it; the band spans all pages. */
+	private func spreadCells(_ pages: [GridPage]) -> [GridCell] {
+		let rs = rects(pages.map { (w: $0.w, h: $0.h) })
+		let width = rs.map { $0.x + $0.width }.max() ?? 0
+		return rs.enumerated().map { i, r in
+			let cell = PageRect(x: r.x, y: r.y, width: r.width, height: r.height + gap * scale)
+			return GridCell(
+				line: (i + (coverAlone ? 1 : 0)) / 2, cell: cell,
+				band: PageRect(x: 0, y: cell.y, width: width, height: cell.height))
+		}
 	}
 
 	private struct Placed { var line: Int; var rect, cell, band: PageRect }
 
 	private func lay(_ input: [GridPage]) -> [Placed] {
-		let transposed = layout == .grid && cols == nil && rows != nil
-		let n = max(1, (layout == .grid ? (transposed ? rows : cols) : nil) ?? 1)
+		let transposed = layout == .row || (layout == .grid && cols == nil && rows != nil)
+		let n = max(1, (layout == .grid ? (transposed ? rows : cols) : nil) ?? 1)  // column and row: one line
 		let pages = transposed ? input.map { GridPage(w: $0.h, h: $0.w, alone: $0.alone, space: $0.space) } : input
 		let g = gap * scale
 		// one pass: (line, column) per page
