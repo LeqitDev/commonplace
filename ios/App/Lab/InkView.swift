@@ -550,13 +550,17 @@ final class InkView: UIView {
 		return [t.lo, SIMD2(t.hi.x, t.lo.y), t.hi, SIMD2(t.lo.x, t.hi.y)].map(camera.toScreen)
 	}
 
-	/// Whether a touch at this screen point grabs the selection (the canvas keeps fingers from
-	/// panning there).
-	func hitsSelection(_ p: CGPoint) -> Bool { grab(p) != nil }
+	/// Whether a finger at this screen point grabs the selection (the canvas keeps it from panning
+	/// there).
+	func hitsSelection(_ p: CGPoint) -> Bool { grab(p, finger: true) != nil }
 
-	private func grab(_ p: CGPoint) -> Drag? {
+	/// What a touch at `p` grabs. With items selected (a whole PDF can fill the screen), a finger
+	/// grabs only the scale handle, or the body when the whole frame lies inside the view; anywhere
+	/// else it pans (a tap deselects). The Pencil grabs the frame anywhere.
+	private func grab(_ p: CGPoint, finger: Bool) -> Drag? {
 		guard let f = selectionFrame() else { return nil }
 		let q = camera.toDoc(p)
+		let body = !finger || selectedItems.isEmpty || f.quad.allSatisfy { bounds.contains($0) }
 		if f.canRotate, hypot(p.x - f.rotateHandle.x, p.y - f.rotateHandle.y) < 22 {
 			let c = selT.apply((selBox.lo + selBox.hi) / 2)
 			return .rotate(centre: c, from: atan2(q.y - c.y, q.x - c.x))
@@ -566,7 +570,7 @@ final class InkView: UIView {
 			return .scale(anchor: anchor, from: max(simd_length(q - anchor), 0.001))
 		}
 		let quad = f.quad.map { SIMD2(Float($0.x), Float($0.y)) }
-		return InkGeometry.inside(SIMD2(Float(p.x), Float(p.y)), quad) ? .move(start: q) : nil
+		return body && InkGeometry.inside(SIMD2(Float(p.x), Float(p.y)), quad) ? .move(start: q) : nil
 	}
 
 	private func beginDrag(_ g: Drag) {
@@ -802,7 +806,8 @@ final class InkView: UIView {
 	/// The page steps of `-labPdfDemo`, through the same paths as touches, 2.5 s apart (for
 	/// screenshots; each prints a "LAB pdf step" line): a blue note beside page 3, left of it; page 3
 	/// tapped with the lasso and dragged onto page 1 (a pause a third of the way); two columns and "Own row" on
-	/// page 2; "Notes beside" off, and page 3 dragged onto page 4.
+	/// page 2; "Notes beside" off, and page 3 dragged down onto page 4 (a pause over page 4); then
+	/// whether a finger grabs a lone page and the whole PDF.
 	private func pageDemo(_ ids: [String], show: @escaping (Camera) -> Void) {
 		let blue: [Float] = [0.1, 0.25, 0.75, 1]
 		func rect(_ id: String) -> InkBox { doc.rect(doc.items.first { $0.id == id }!) }
@@ -843,7 +848,7 @@ final class InkView: UIView {
 			// 2: page 3 alone, dragged onto page 1
 			tap(ids[2])
 			let (from, to) = (centre(ids[2]), centre(ids[0]))
-			guard let g = self.grab(self.camera.toScreen(from)) else { return print("LAB pdf step 2: page 3 not grabbed") }
+			guard let g = self.grab(self.camera.toScreen(from), finger: false) else { return print("LAB pdf step 2: page 3 not grabbed") }
 			self.beginDrag(g)
 			for k in 1...7 { drag(from, to, Float(k) / 20) }
 			describe("2a (page 3 dragged a third of the way)")
@@ -866,11 +871,19 @@ final class InkView: UIView {
 			self.layoutSelection(m)
 			tap(ids[2])
 			let (a, b) = (centre(ids[2]), centre(ids[3]))
-			guard let h = self.grab(self.camera.toScreen(a)) else { return print("LAB pdf step 4: page 3 not grabbed") }
+			guard let h = self.grab(self.camera.toScreen(a), finger: false) else { return print("LAB pdf step 4: page 3 not grabbed") }
 			self.beginDrag(h)
-			for k in 1...10 { drag(a, b, Float(k) / 10) }
+			for k in 1...8 { drag(a, b, Float(k) / 10) }
+			describe("4a (page 3 dragged down over page 4)")
+			await pause()
+			for k in 9...10 { drag(a, b, Float(k) / 10) }
 			self.endDrag()
 			describe("4 (beside off, page 3 reordered onto page 4)")
+			// 5: a finger on a lone page in view grabs it; on the whole PDF (beyond the view) it pans
+			let mid = self.camera.toScreen(centre(ids[2]))
+			let lone = self.hitsSelection(mid)
+			self.selectWholePdf()
+			print("LAB pdf step 5 (finger): grabs the lone page \(lone), grabs the whole PDF \(self.hitsSelection(mid)), the Pencil grabs it \(self.grab(mid, finger: false) != nil)")
 		}
 	}
 
@@ -978,7 +991,7 @@ final class InkView: UIView {
 		guard active == nil, let touch = touches.first else { return }
 		let at = touch.preciseLocation(in: self)
 		// the selection takes any touch on it
-		if let g = grab(at) {
+		if let g = grab(at, finger: touch.type != .pencil) {
 			active = touch
 			mode = .drag
 			beginDrag(g)
@@ -1420,7 +1433,9 @@ final class InkView: UIView {
 
 	/// The items on screen in array order: a page white, then what the cache has of it (its base
 	/// texture, maybe a sharper part on top). Drawn right after the paper, in the frame's first pass.
-	/// Selected items are drawn with `selT` (no rotation: items only move and scale).
+	/// Selected items come after the others (a dragged page lies on top of the pages it passes,
+	/// still under all ink), in array order among themselves, with `selT` (no rotation: items only
+	/// move and scale).
 	private func drawItems(_ e: MTLRenderCommandEncoder, _ base: Uniforms, _ view: InkBox) {
 		guard !doc.items.isEmpty else { return }
 		pages.beginFrame()
@@ -1430,6 +1445,7 @@ final class InkView: UIView {
 		moved.mt = SIMD2(selT.tx, selT.ty)
 		let selected = Set(selectedItems)
 		var current: Bool?
+		let ordered = doc.items.filter { !selected.contains($0.id) } + doc.items.filter { selected.contains($0.id) }
 		e.setRenderPipelineState(itemPipeline)
 		e.setFragmentSamplerState(sampler, index: 0)
 		let pxPerPt = Float(camera.zoom * scale)
@@ -1439,7 +1455,7 @@ final class InkView: UIView {
 			e.setFragmentTexture(t, index: 0)
 			e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
 		}
-		for item in doc.items {
+		for item in ordered {
 			let r = doc.rect(item)
 			let sel = selected.contains(item.id)
 			let shown = sel ? InkBox(lo: simd_min(selT.apply(r.lo), selT.apply(r.hi)), hi: simd_max(selT.apply(r.lo), selT.apply(r.hi))) : r
