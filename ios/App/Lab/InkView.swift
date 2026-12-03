@@ -293,7 +293,7 @@ final class InkView: UIView {
 	}
 
 	/// Replaces the strokes with stored ones (opening a note).
-	func open(_ strokes: [(samples: [InkSample], t: Affine, color: [Float], z: Int?)]) {
+	func open(_ strokes: [(samples: [InkSample], t: Affine, color: [Float], z: Int?, on: String?)]) {
 		guard live == nil else { return }
 		deselect()
 		settling = [:]

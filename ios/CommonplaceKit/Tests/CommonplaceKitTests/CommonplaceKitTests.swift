@@ -301,7 +301,7 @@ private func fixtureDoc() -> (InkDocument, [PenSettings]) {
 	c.prediction = false
 	pens.append(c)
 	let doc = InkDocument()
-	var list: [(samples: [InkSample], t: Affine, color: [Float], z: Int?)] = []
+	var list: [(samples: [InkSample], t: Affine, color: [Float], z: Int?, on: String?)] = []
 	for k in 0..<3 {
 		let n = 90 + k * 30
 		let samples = (0..<n).map { i -> InkSample in
@@ -314,7 +314,7 @@ private func fixtureDoc() -> (InkDocument, [PenSettings]) {
 				t: t)
 		}
 		let t: Affine = k == 2 ? Affine.rotate(0.3, about: SIMD2(150, 220)).then(.scale(1.5, about: .zero)) : .identity
-		list.append((InkCoding.quantized(samples), t, k == 1 ? [0.1, 0.25, 0.75, 1] : [0.08, 0.08, 0.1, 1], nil))
+		list.append((InkCoding.quantized(samples), t, k == 1 ? [0.1, 0.25, 0.75, 1] : [0.08, 0.08, 0.1, 1], nil, nil))
 	}
 	doc.load(list)
 	return (doc, pens)
@@ -400,7 +400,7 @@ private func fixtureURL(_ name: String) -> URL {
 	let back = InkDocument(settings: plainPen())
 	back.load(stored.reversed().map { s in
 		let d = InkCoding.decode(s)!
-		return (d.samples, d.t, d.color, d.z)
+		return (d.samples, d.t, d.color, d.z, d.on)
 	})
 	#expect(back.strokes.map(\.z) == doc.strokes.map(\.z))
 	#expect(back.strokes.map(\.color) == doc.strokes.map(\.color))
@@ -503,4 +503,88 @@ private func pages(_ n: Int, w: Double = 100, h: Double = 140) -> [GridPage] {
 			#expect(a.x <= b.x && a.y <= b.y && a.x + a.width >= b.x + b.width && a.y + a.height >= b.y + b.height)
 		}
 	}
+}
+
+/// Three 100×140 pages of a PDF as a grid at (0, 0), placed by hand from `gridRects`.
+private func gridItems(cols: Int = 1, count: Int = 3, space0: Double = 0, beside: Bool = true) -> [InkItem] {
+	var layout = PdfLayout.grid(cols: cols)
+	layout.beside = beside
+	var ps = pages(count)
+	ps[0].space = space0
+	return layout.gridRects(ps).enumerated().map { i, r in
+		let pdf = PdfPlacement(gid: "g", page: i, w: 100, h: 140, layout: layout, slot: i, space: i == 0 && space0 > 0 ? space0 : nil)
+		return InkItem(id: "p\(i)", x: r.x, y: r.y, w: r.width, h: r.height, content: .pdf(fileId: "f", pdf: pdf))
+	}
+}
+
+private func gridDoc(space0: Double = 0) -> InkDocument {
+	let doc = InkDocument(settings: plainPen())
+	doc.load([], items: gridItems(space0: space0))
+	return doc
+}
+
+extension InkDocument {
+	/// Stand-in for `setLayout`: the same pages with `beside` switched, the strokes kept.
+	fileprivate func setBeside(_ on: Bool) {
+		let list = strokes.map { (samples: $0.samples, t: $0.t, color: $0.color, z: Optional($0.z), on: $0.on) }
+		load(
+			list,
+			items: items.map { item in
+				var item = item
+				if case .pdf(let f, var p) = item.content {
+					p.layout.beside = on
+					item.content = .pdf(fileId: f, pdf: p)
+				}
+				return item
+			})
+	}
+}
+
+@Test func strokeAcrossThePageEdgeGoesWhereMostOfItIs() {
+	let doc = gridDoc()  // pages p0 p1 p2 at y 0, 164, 328
+	let mostlyOn = doc.add(row(10, at: SIMD2(80, 50)), color: [0, 0, 0, 1])  // x 80…107: 7 of 10 on p0
+	let mostlyOff = doc.add(row(10, at: SIMD2(95, 50)), color: [0, 0, 0, 1])  // 2 of 10 on p0: beside → p0's band
+	#expect(doc.strokes.first { $0.id == mostlyOn }?.on == "p0")
+	#expect(doc.strokes.first { $0.id == mostlyOff }?.on == "p0")
+	doc.setBeside(false)
+	let loose = doc.add(row(10, at: SIMD2(95, 50)), color: [0, 0, 0, 1])
+	#expect(doc.strokes.first { $0.id == loose }?.on == nil)
+}
+
+@Test func inkInTheGutterAndSpaceBelongsToThePageAbove() {
+	let doc = gridDoc(space0: 60)  // p0's extra space: y 140…224
+	let id = doc.add(row(10, at: SIMD2(10, 190)), color: [0, 0, 0, 1])
+	#expect(doc.strokes.first { $0.id == id }?.on == "p0")
+}
+
+@Test func undoRestoresItemsWithStrokes() {
+	let doc = gridDoc()
+	let before = doc.items
+	doc.add(row(5, at: SIMD2(10, 10)), color: [0, 0, 0, 1])
+	doc.undo()
+	#expect(doc.items == before && doc.strokes.isEmpty)
+}
+
+@Test func besideGoesToTheRowsFirstAndLastPageAndItemsOnTopWin() {
+	let doc = InkDocument(settings: plainPen())
+	let image = InkItem(id: "img", x: 300, y: 0, w: 60, h: 60, content: .image(fileId: "i"))
+	doc.load([], items: gridItems(cols: 2) + [image])  // rows: p0 p1 at y 0, p2 at y 164
+	#expect(doc.owner(of: [SIMD2(-500, 50)]) == "p0")
+	#expect(doc.owner(of: [SIMD2(900, 50)]) == "p1")
+	#expect(doc.owner(of: [SIMD2(900, 200)]) == "p2")  // alone in its row: first and last
+	#expect(doc.owner(of: [SIMD2(310, 10)]) == "img")  // on the image, not in p1's band
+	#expect(doc.owner(of: [SIMD2(310, 10)], except: ["img"]) == "p1")
+	#expect(doc.owner(of: [SIMD2(-500, 50)], except: ["p0"]) == nil)
+	#expect(doc.pages("g").map(\.id) == ["p0", "p1", "p2"])
+	#expect(doc.rect(image) == InkBox(lo: SIMD2(300, 0), hi: SIMD2(360, 60)))
+	// copies, moves, recolours and cut pieces
+	let id = doc.add(row(10, at: SIMD2(10, 50)), color: [0, 0, 0, 1])
+	let copy = doc.duplicate([id], offset: SIMD2(0, 200))[0]
+	#expect(doc.strokes.first { $0.id == copy }?.on == "p2")
+	let moved = doc.transform([id], by: .translate(SIMD2(124, 0)))[0]
+	#expect(doc.strokes.first { $0.id == moved }?.on == "p1")
+	let red = doc.recolor([moved], [1, 0, 0, 1])[0]
+	#expect(doc.strokes.first { $0.id == red }?.on == "p1")
+	doc.eraseCut(at: SIMD2(148, 50), radius: 2)
+	#expect(doc.strokes.filter { $0.color == [1, 0, 0, 1] }.map(\.on) == ["p1", "p1"])
 }

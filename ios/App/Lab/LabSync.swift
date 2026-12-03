@@ -116,17 +116,17 @@ enum LabSync {
 
 	/// The note's own-engine strokes (in drawing order once loaded: `InkDocument.load` sorts by
 	/// `z`), and the pen of the first one (the lab draws everything with one pen).
-	static func open(server: String) async throws -> (strokes: [(samples: [InkSample], t: Affine, color: [Float], z: Int?)], pen: PenSettings?) {
+	static func open(server: String) async throws -> (strokes: [(samples: [InkSample], t: Affine, color: [Float], z: Int?, on: String?)], pen: PenSettings?) {
 		let base = try base(server)
 		await cookies()
 		guard let note = try await note(base), let ink = note.ink else { return ([], nil) }
-		var strokes: [(samples: [InkSample], t: Affine, color: [Float], z: Int?)] = []
+		var strokes: [(samples: [InkSample], t: Affine, color: [Float], z: Int?, on: String?)] = []
 		var pen: PenSettings?
 		for key in ink.tiles.keys.sorted() {
 			let (data, _) = try await send(URLRequest(url: base.appending(path: "files/\(ink.tiles[key]!)")), "GET tile")
 			for s in try JSONDecoder().decode(InkTile.self, from: data).strokes {
 				guard let d = InkCoding.decode(s) else { continue }  // PencilKit strokes: not ours
-				strokes.append((d.samples, d.t, d.color, d.z))  // the document sorts by z
+				strokes.append((d.samples, d.t, d.color, d.z, d.on))  // the document sorts by z
 				if pen == nil { pen = d.pen }
 			}
 		}

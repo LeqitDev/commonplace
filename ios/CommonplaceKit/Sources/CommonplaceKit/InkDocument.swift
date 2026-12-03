@@ -1,7 +1,8 @@
-// The strokes of an ink page and their editing: erasing (whole strokes, or cutting away what lies
-// under the eraser), lasso selection, transforms, duplicate, recolour, undo/redo. Strokes are
-// values: a change makes a new stroke with a new id, so shape caches keyed by id never go stale
-// and undo restores an older array. The ink lab's Metal view draws what this holds.
+// The strokes and items of an ink page and their editing: erasing (whole strokes, or cutting away
+// what lies under the eraser), lasso selection, transforms, duplicate, recolour, undo/redo, and
+// which page a stroke belongs to. Strokes are values: a change makes a new stroke with a new id, so
+// shape caches keyed by id never go stale and undo restores an older array. The ink lab's Metal
+// view draws what this holds.
 import Foundation
 
 /// `x' = a·x + c·y + tx`, `y' = b·x + d·y + ty`, as CGAffineTransform and the format's `t`.
@@ -107,10 +108,22 @@ public struct InkBox: Equatable, Sendable {
 	public func grown(_ r: Float) -> InkBox { InkBox(lo: lo - r, hi: hi + r) }
 }
 
+extension InkItem {
+	/// The placement, if the item is a PDF page.
+	var pdf: PdfPlacement? {
+		if case .pdf(_, let p) = content { return p }
+		return nil
+	}
+}
+
 public final class InkDocument {
 	/// In drawing order.
 	public private(set) var strokes: [DocStroke] = [] {
 		didSet { layout += 1 }
+	}
+	/// Placed items (PDF pages, images, …), bottom first.
+	public private(set) var items: [InkItem] = [] {
+		didSet { version += 1 }
 	}
 	/// Bumped by every change of `strokes` (position and grid catch up lazily).
 	private var layout = 0
@@ -127,9 +140,14 @@ public final class InkDocument {
 
 	private var shapes: [Int: [InkPoint]] = [:]
 	private var boxes: [Int: InkBox] = [:]
-	private var undoStack: [[DocStroke]] = []
-	private var redoStack: [[DocStroke]] = []
-	private var gestureStart: [DocStroke]?
+	/// A history step: strokes and items together.
+	private struct Snapshot {
+		var strokes: [DocStroke]
+		var items: [InkItem]
+	}
+	private var undoStack: [Snapshot] = []
+	private var redoStack: [Snapshot] = []
+	private var gestureStart: Snapshot?
 	private var gestureChanged = false
 	private var nextId = 1
 	private var nextZ = 0
@@ -197,10 +215,15 @@ public final class InkDocument {
 	public func shape(_ id: Int) -> [InkPoint] {
 		if let s = shapes[id] { return s }
 		guard let i = index(of: id) else { return [] }
-		let st = strokes[i]
+		return shape(of: strokes[i])
+	}
+
+	/// `shape(_:)` of a stroke that may not be in `strokes` yet.
+	private func shape(of st: DocStroke) -> [InkPoint] {
+		if let s = shapes[st.id] { return s }
 		let k = st.t.scale
 		let s = InkShape.points(st.samples, settings: settings, final: true).map { InkPoint(st.t.apply($0.p), $0.r * k) }
-		shapes[id] = s
+		shapes[st.id] = s
 		return s
 	}
 
@@ -227,11 +250,96 @@ public final class InkDocument {
 		return b
 	}
 
+	// MARK: items and pages
+
+	/// A PDF's pages in layout order.
+	public func pages(_ gid: String) -> [InkItem] {
+		items.filter { $0.pdf?.gid == gid }.sorted { $0.pdf!.order < $1.pdf!.order }
+	}
+
+	public func rect(_ item: InkItem) -> InkBox {
+		InkBox(lo: SIMD2(Float(item.x), Float(item.y)), hi: SIMD2(Float(item.x + item.w), Float(item.y + item.h)))
+	}
+
+	/// The item the points belong to (spec "Page region"): an item holding at least half of them,
+	/// the topmost first; else the region of a grid PDF's page (its cell, and with `beside` its
+	/// row's band beyond the grid), the PDF placed last first; else nil. Items in `except` don't count.
+	public func owner(of points: [SIMD2<Float>], except: Set<String> = []) -> String? {
+		guard !points.isEmpty else { return nil }
+		func most(_ inside: (SIMD2<Float>) -> Bool) -> Bool {
+			var n = 0
+			for p in points where inside(p) { n += 1 }
+			return n * 2 >= points.count
+		}
+		for item in items.reversed() where !except.contains(item.id) {
+			let b = rect(item)
+			// scalar on purpose: generic SIMD comparisons are very slow in Debug builds
+			if most({ $0.x >= b.lo.x && $0.x <= b.hi.x && $0.y >= b.lo.y && $0.y <= b.hi.y }) { return item.id }
+		}
+		var gids: [String] = []  // last placed first
+		for item in items.reversed() {
+			if let p = item.pdf, p.layout.layout != .free, !gids.contains(p.gid) { gids.append(p.gid) }
+		}
+		for gid in gids {
+			for r in regions(gid).reversed() where !except.contains(r.id) && most(r.holds) { return r.id }
+		}
+		return nil
+	}
+
+	/// Where ink counts as being on a grid PDF's page, in layout order.
+	private struct Region {
+		var id: String
+		var cell: InkBox
+		/// With `beside`: the row's band, from `cell`'s along-flow range; `first`/`last` own the part
+		/// before/after the grid across the flow.
+		var band: InkBox?
+		var transposed: Bool
+		var first: Bool
+		var last: Bool
+
+		func holds(_ p: SIMD2<Float>) -> Bool {
+			if p.x >= cell.lo.x && p.x <= cell.hi.x && p.y >= cell.lo.y && p.y <= cell.hi.y { return true }
+			guard let b = band else { return false }
+			let (u, v) = transposed ? (p.y, p.x) : (p.x, p.y)
+			let (u0, u1, v0, v1) = transposed ? (b.lo.y, b.hi.y, b.lo.x, b.hi.x) : (b.lo.x, b.hi.x, b.lo.y, b.hi.y)
+			return v >= v0 && v <= v1 && ((first && u < u0) || (last && u > u1))
+		}
+	}
+
+	private func regions(_ gid: String) -> [Region] {
+		let pages = pages(gid)
+		guard let first = pages.first, let layout = first.pdf?.layout else { return [] }
+		let grid = pages.map { GridPage(w: $0.pdf!.w, h: $0.pdf!.h, alone: $0.pdf!.alone ?? false, space: $0.pdf!.space ?? 0) }
+		// the group's origin, from where its first page sits
+		let r0 = layout.gridRects(grid)[0]
+		let (ox, oy) = (first.x - r0.x, first.y - r0.y)
+		func box(_ r: PageRect) -> InkBox {
+			InkBox(lo: SIMD2(Float(ox + r.x), Float(oy + r.y)), hi: SIMD2(Float(ox + r.x + r.width), Float(oy + r.y + r.height)))
+		}
+		let cells = layout.gridCells(grid)
+		let transposed = layout.layout == .row || (layout.layout == .grid && layout.cols == nil && layout.rows != nil)
+		return cells.indices.map { i in
+			let c = cells[i]
+			return Region(
+				id: pages[i].id, cell: box(c.cell), band: layout.besideOn ? box(c.band) : nil, transposed: transposed,
+				first: i == 0 || cells[i - 1].line != c.line, last: i == cells.count - 1 || cells[i + 1].line != c.line)
+		}
+	}
+
+	private func owner(of st: DocStroke) -> String? { owner(of: shape(of: st).map(\.p)) }
+
 	// MARK: undo
+
+	private var snapshot: Snapshot { Snapshot(strokes: strokes, items: items) }
+
+	private func restore(_ s: Snapshot) {
+		strokes = s.strokes
+		items = s.items
+	}
 
 	/// Everything until `endGesture()` is one undo step, if it changed anything.
 	public func beginGesture() {
-		gestureStart = strokes
+		gestureStart = snapshot
 		gestureChanged = false
 	}
 
@@ -244,12 +352,12 @@ public final class InkDocument {
 		gestureStart = nil
 	}
 
-	/// Undo steps kept (each is a copy of the stroke list; the strokes' samples are shared).
+	/// Undo steps kept (each is a copy of the stroke and item lists; the strokes' samples are shared).
 	public static let undoLimit = 100
 
 	private func change(bump: Bool = true, _ body: () -> Void) {
 		if gestureStart == nil {
-			undoStack.append(strokes)
+			undoStack.append(snapshot)
 			if undoStack.count > Self.undoLimit { undoStack.removeFirst() }
 			redoStack = []
 		} else {
@@ -262,8 +370,8 @@ public final class InkDocument {
 	@discardableResult
 	public func undo() -> Bool {
 		guard let prev = undoStack.popLast() else { return false }
-		redoStack.append(strokes)
-		strokes = prev
+		redoStack.append(snapshot)
+		restore(prev)
 		version += 1
 		return true
 	}
@@ -271,8 +379,8 @@ public final class InkDocument {
 	@discardableResult
 	public func redo() -> Bool {
 		guard let next = redoStack.popLast() else { return false }
-		undoStack.append(strokes)
-		strokes = next
+		undoStack.append(snapshot)
+		restore(next)
 		version += 1
 		return true
 	}
@@ -291,10 +399,10 @@ public final class InkDocument {
 
 	@discardableResult
 	public func add(_ samples: [InkSample], color: [Float], t: Affine = .identity) -> Int {
-		let id = newId()
-		let z = newZ()
-		change(bump: false) { strokes.append(DocStroke(id: id, samples: samples, t: t, color: color, z: z)) }
-		return id
+		var st = DocStroke(id: newId(), samples: samples, t: t, color: color, z: newZ())
+		st.on = owner(of: st)
+		change(bump: false) { strokes.append(st) }
+		return st.id
 	}
 
 	/// Several strokes as one undo step.
@@ -303,25 +411,27 @@ public final class InkDocument {
 		var ids: [Int] = []
 		change(bump: false) {
 			for (samples, color) in list {
-				let id = newId()
-				strokes.append(DocStroke(id: id, samples: samples, t: .identity, color: color, z: newZ()))
-				ids.append(id)
+				var st = DocStroke(id: newId(), samples: samples, t: .identity, color: color, z: newZ())
+				st.on = owner(of: st)
+				strokes.append(st)
+				ids.append(st.id)
 			}
 		}
 		return ids
 	}
 
-	/// Replaces everything with stored strokes (opening a note), in `z` order (strokes without one
-	/// keep their place after the one before): not an undo step, history cleared.
-	public func load(_ list: [(samples: [InkSample], t: Affine, color: [Float], z: Int?)]) {
+	/// Replaces everything with stored strokes and items (opening a note), strokes in `z` order
+	/// (strokes without one keep their place after the one before): not an undo step, history cleared.
+	public func load(_ list: [(samples: [InkSample], t: Affine, color: [Float], z: Int?, on: String?)], items: [InkItem] = []) {
 		var z = -1
 		let placed = list.enumerated().map { i, s in
 			z = s.z ?? (z + 1)
 			return (i: i, z: z, s: s)
 		}
 		strokes = placed.sorted { ($0.z, $0.i) < ($1.z, $1.i) }.map {
-			DocStroke(id: newId(), samples: $0.s.samples, t: $0.s.t, color: $0.s.color, z: $0.z)
+			DocStroke(id: newId(), samples: $0.s.samples, t: $0.s.t, color: $0.s.color, z: $0.z, on: $0.s.on)
 		}
+		self.items = items
 		nextZ = (strokes.map(\.z).max() ?? -1) + 1
 		undoStack = []
 		redoStack = []
@@ -399,11 +509,11 @@ public final class InkDocument {
 					run.append(run.isEmpty && j > 0 ? smoothed(j) : st.samples[j])
 				} else if !run.isEmpty {
 					run[run.count - 1] = smoothed(j - 1)
-					pieces.append(DocStroke(id: newId(), samples: run, t: st.t, color: st.color, z: st.z))
+					pieces.append(DocStroke(id: newId(), samples: run, t: st.t, color: st.color, z: st.z, on: st.on))
 					run = []
 				}
 			}
-			if !run.isEmpty { pieces.append(DocStroke(id: newId(), samples: run, t: st.t, color: st.color, z: st.z)) }
+			if !run.isEmpty { pieces.append(DocStroke(id: newId(), samples: run, t: st.t, color: st.color, z: st.z, on: st.on)) }
 			replaced[i] = pieces
 		}
 		guard !replaced.isEmpty else { return false }
@@ -432,17 +542,18 @@ public final class InkDocument {
 	}
 
 	/// New strokes (new ids) from `ids` changed by `make`, in place; their shapes come from the
-	/// old ones mapped by `m` when given.
-	private func replace(_ ids: [Int], mapping m: Affine?, _ make: (DocStroke, Int) -> DocStroke) -> [Int] {
+	/// old ones mapped by `m` when given. `reown`: decides again which page they belong to.
+	private func replace(_ ids: [Int], mapping m: Affine?, reown: Bool = false, _ make: (DocStroke, Int) -> DocStroke) -> [Int] {
 		let want = Set(ids)
 		var out: [Int] = []
 		change {
 			for i in strokes.indices where want.contains(strokes[i].id) {
 				let old = strokes[i]
-				let new = make(old, newId())
+				var new = make(old, newId())
 				if let s = shapes[old.id] {
 					shapes[new.id] = m.map { m in s.map { InkPoint(m.apply($0.p), $0.r * m.scale) } } ?? s
 				}
+				if reown { new.on = owner(of: new) }
 				strokes[i] = new
 				out.append(new.id)
 			}
@@ -452,11 +563,11 @@ public final class InkDocument {
 
 	/// Applies `m` after the strokes' own transforms.
 	public func transform(_ ids: [Int], by m: Affine) -> [Int] {
-		replace(ids, mapping: m) { st, id in DocStroke(id: id, samples: st.samples, t: st.t.then(m), color: st.color, z: st.z) }
+		replace(ids, mapping: m, reown: true) { st, id in DocStroke(id: id, samples: st.samples, t: st.t.then(m), color: st.color, z: st.z) }
 	}
 
 	public func recolor(_ ids: [Int], _ color: [Float]) -> [Int] {
-		replace(ids, mapping: nil) { st, id in DocStroke(id: id, samples: st.samples, t: st.t, color: color, z: st.z) }
+		replace(ids, mapping: nil) { st, id in DocStroke(id: id, samples: st.samples, t: st.t, color: color, z: st.z, on: st.on) }
 	}
 
 	public func delete(_ ids: [Int]) {
@@ -472,8 +583,9 @@ public final class InkDocument {
 		var out: [Int] = []
 		change {
 			for st in strokes where want.contains(st.id) {
-				let copy = DocStroke(id: newId(), samples: st.samples, t: st.t.then(m), color: st.color, z: newZ())
+				var copy = DocStroke(id: newId(), samples: st.samples, t: st.t.then(m), color: st.color, z: newZ())
 				if let s = shapes[st.id] { shapes[copy.id] = s.map { InkPoint(m.apply($0.p), $0.r) } }
+				copy.on = owner(of: copy)
 				strokes.append(copy)
 				out.append(copy.id)
 			}
