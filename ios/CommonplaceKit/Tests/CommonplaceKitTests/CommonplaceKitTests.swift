@@ -439,3 +439,54 @@ private func fixtureURL(_ name: String) -> URL {
 	#expect(a.on == "p1" && InkCoding.decode(a)?.on == "p1")
 	#expect(InkCoding.encode(free, pen: plainPen()).id != a.id)
 }
+
+private func pages(_ n: Int, w: Double = 100, h: Double = 140) -> [GridPage] {
+	(0..<n).map { _ in GridPage(w: w, h: h, alone: false, space: 0) }
+}
+
+@Test func oneColumnGridStacksPagesWithGutterAndSpace() {
+	var ps = pages(3)
+	ps[0].space = 50
+	let r = PdfLayout.grid().gridRects(ps)
+	let want: [Double] = [0, 214, 378]
+	#expect(r.map(\.y) == want)
+	#expect(r.allSatisfy { $0.x == 0 && $0.width == 100 })
+}
+
+@Test func ownRowBreaksTheFillAndNeighboursMoveOn() {
+	var ps = pages(5)
+	ps[2].alone = true  // the user's "C": page 3 alone, the rest one place on
+	let r = PdfLayout.grid(cols: 2).gridRects(ps)
+	#expect(r.map(\.x) == [0, 124, 0, 0, 124])
+	#expect(r.map(\.y) == [0, 0, 164, 328, 328])
+}
+
+@Test func columnsCentreNarrowPagesAndScaleApplies() {
+	var l = PdfLayout.grid(cols: 2)
+	l.scale = 0.5
+	let r = l.gridRects([GridPage(w: 200, h: 100, alone: false, space: 0), GridPage(w: 100, h: 100, alone: false, space: 20)])
+	#expect(r[0] == PageRect(x: 0, y: 0, width: 100, height: 50))
+	#expect(r[1] == PageRect(x: 137, y: 0, width: 50, height: 50))
+	let c = l.gridCells([GridPage(w: 200, h: 100, alone: false, space: 0), GridPage(w: 100, h: 100, alone: false, space: 20)])
+	#expect(c[1].cell.height == 72)  // page + gutter + space, all scaled
+}
+
+@Test func rowsGridIsTheTranspose() {
+	var l = PdfLayout.grid()
+	l.cols = nil
+	l.rows = 1
+	let r = l.gridRects(pages(3))
+	#expect(r.map(\.x) == [0, 124, 248] && r.allSatisfy { $0.y == 0 })
+}
+
+@Test func aloneCellSpansTheGridAndLastRowKeepsItsSpace() {
+	var ps = pages(3)
+	ps[0].alone = true
+	ps[2].space = 30
+	let c = PdfLayout.grid(cols: 2).gridCells(ps)
+	#expect(c.map(\.line) == [0, 1, 1])
+	#expect(c[0].cell == PageRect(x: 0, y: 0, width: 224, height: 164))
+	// the last row keeps its gutter and its own extra space (the larger one of the row)
+	#expect(c[2].cell == PageRect(x: 124, y: 164, width: 100, height: 194))
+	#expect(c[1].band == PageRect(x: 0, y: 164, width: 224, height: 194))
+}
