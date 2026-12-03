@@ -840,3 +840,24 @@ fileprivate extension InkItem {
 	#expect(doc.insertSpace(at: SIMD2(10, 150), by: -15, .down) == -15)  // each page of the row loses 15
 	#expect(spaces() == [5, nil, nil] && doc.pages(gid).map(\.y) == [0, 0, 169])
 }
+
+@Test func insertSpaceInAnOldColumnPdfMakesItAOneColumnGrid() {
+	let doc = InkDocument(settings: plainPen())
+	let column = PdfLayout(layout: .column, coverAlone: true, gap: 24, scale: 1)
+	let pages = (0..<3).map { i in
+		InkItem(
+			id: "p\(i)", x: 0, y: Double(i) * 164, w: 100, h: 140,
+			content: .pdf(fileId: "f", pdf: PdfPlacement(gid: "g", page: i, w: 100, h: 140, layout: column)))
+	}
+	doc.load([], items: pages)
+	let note = doc.add(row(5, at: SIMD2(10, 200)), color: [0, 0, 0, 1])  // on p1
+	#expect(doc.strokes[0].on == "p1")
+	let top = doc.box(note).lo.y
+	let items = doc.items
+	#expect(doc.insertSpace(at: SIMD2(10, 150), by: 40, .down) == 40)  // the gutter after p0
+	#expect(doc.pages("g").map(\.y) == [0, 204, 368] && doc.pages("g")[0].pdfLayout == .grid(cols: 1))
+	if case .pdf(_, let p) = doc.pages("g")[0].content { #expect(p.space == 40) }
+	#expect(abs(doc.box(doc.strokes[0].id).lo.y - (top + 40)) < 0.01)
+	doc.undo()
+	#expect(doc.items == items)
+}

@@ -161,7 +161,9 @@ extension InkDocument {
 	///   its last cell) takes the room as `space` of the page in the row holding the line (its gutter
 	///   and space count to it) and in the column holding `p.x`, else the row's first page, so that
 	///   the row grows by exactly `d`; then it is laid out again and its pages' ink follows.
-	/// - Any other laid-out PDF the line passes through (rows, or an old layout) is one block that stays.
+	///   An old one-line layout along the flow (`column`, for `.right` `row`) becomes the same grid
+	///   (one column, or one row) first, as part of the step.
+	/// - Any other laid-out PDF the line passes through (rows, or a spread) is one block that stays.
 	/// - Every other item whose top is at or below the line moves by `d` (a laid-out PDF as a whole),
 	///   with its ink; so does every stroke that belongs to no item, by its box's top.
 	/// - Pulling up (`d < 0`) stops at the nearest stroke or item top below the line (moving or not)
@@ -175,12 +177,21 @@ extension InkDocument {
 		func across(_ q: SIMD2<Float>) -> Float { down ? q.x : q.y }
 		let line = along(p)
 		// laid-out PDFs: a row that grows, a block that stays, or moved whole
-		var grow: [(gid: String, row: [Int], page: Int, extra: Double, scale: Double)] = []
+		var grow: [(gid: String, row: [Int], page: Int, extra: Double, scale: Double, layout: PdfLayout?)] = []
 		var whole: [String] = []
 		var grouped: Set<String> = []
 		for item in items {
 			guard let pl = item.pdf, pl.layout.layout != .free, !grouped.contains(item.id) else { continue }
-			let rs = regions(pl.gid)
+			// an old column (row) PDF takes room along its flow as the same grid
+			var grid: PdfLayout? = nil
+			if pl.layout.layout == (down ? .column : .row) {
+				var g = pl.layout
+				g.layout = .grid
+				g.coverAlone = false  // a spread setting
+				(g.cols, g.rows) = down ? (1, nil) : (nil, 1)
+				grid = g
+			}
+			let rs = regions(pl.gid, as: grid)
 			guard !rs.isEmpty else { continue }
 			grouped.formUnion(rs.map(\.id))
 			var (top, bottom) = (Float.infinity, -Float.infinity)
@@ -193,7 +204,7 @@ extension InkDocument {
 				continue
 			}
 			// above the line, or across its flow (one block)
-			guard line < bottom, pl.layout.layout == .grid, rs[0].transposed != down else { continue }
+			guard line < bottom, (grid ?? pl.layout).layout == .grid, rs[0].transposed != down else { continue }
 			guard let hit = rs.indices.first(where: { along(rs[$0].cell.lo) <= line && line < along(rs[$0].cell.hi) }) else { continue }
 			var (a, b) = (hit, hit)
 			while !rs[a].first { a -= 1 }
@@ -201,7 +212,7 @@ extension InkDocument {
 			let page = (a...b).first { across(rs[$0].cell.lo) <= across(p) && across(p) <= across(rs[$0].cell.hi) } ?? a
 			let pages = pages(pl.gid)
 			let extra = (a...b).map { pages[$0].pdf?.space ?? 0 }.max() ?? 0
-			grow.append((pl.gid, Array(a...b), page, extra, pl.layout.scale))
+			grow.append((pl.gid, Array(a...b), page, extra, pl.layout.scale, grid))
 		}
 		let free = Set(items.filter { !grouped.contains($0.id) && along(rect($0).lo) >= line }.map(\.id))
 		let owners = Set(items.map(\.id))
@@ -230,6 +241,9 @@ extension InkDocument {
 			for g in grow {
 				let by = Double(d) / g.scale  // natural pt
 				relayout(g.gid) { pages, _ in
+					if let layout = g.layout {
+						for i in pages.indices { pages[i].pdf?.layout = layout }
+					}
 					if by > 0 {
 						pages[g.page].pdf?.space = g.extra + by
 					} else {

@@ -371,13 +371,15 @@ public final class InkDocument {
 		pages.map { GridPage(w: $0.pdf!.w, h: $0.pdf!.h, alone: $0.pdf!.alone ?? false, space: $0.pdf!.space ?? 0) }
 	}
 
-	/// A PDF's page regions in layout order; `beside` overrides the layout's.
-	func regions(_ gid: String, beside: Bool? = nil) -> [Region] {
+	/// A PDF's page regions in layout order; `beside` overrides the layout's, and `as` gives the
+	/// regions the pages would have in another layout at the same origin.
+	func regions(_ gid: String, beside: Bool? = nil, as other: PdfLayout? = nil) -> [Region] {
 		let pages = pages(gid)
-		guard let first = pages.first, let layout = first.pdf?.layout else { return [] }
+		guard let first = pages.first, let placed = first.pdf?.layout else { return [] }
+		let layout = other ?? placed
 		let grid = gridPages(pages)
 		// the group's origin, from where its first page sits
-		let r0 = layout.gridRects(grid)[0]
+		let r0 = placed.gridRects(grid)[0]
 		let (ox, oy) = (first.x - r0.x, first.y - r0.y)
 		func box(_ r: PageRect) -> InkBox {
 			InkBox(lo: SIMD2(Float(ox + r.x), Float(oy + r.y)), hi: SIMD2(Float(ox + r.x + r.width), Float(oy + r.y + r.height)))
