@@ -8,7 +8,7 @@
 //   screen's px/pt, aligned to the screen's pixels so its texels fall on pixels. `sharpen` asks for
 //   it once the zoom has settled; it is drawn over the base while the px/pt is within 10 % of it.
 // - An image: one texture, decoded at what the zoom needs (2 × its size on screen, at most the
-//   file's own size); a settled zoom that needs more decodes it again.
+//   file's own size and 4096 px); a settled zoom that needs more decodes it again.
 // Textures live in an LRU by bytes; base textures (and images) drawn in the last frame are never
 // evicted.
 import CommonplaceKit
@@ -37,9 +37,16 @@ final class PageCache {
 	private var native: [String: Int] = [:]
 	/// Files that couldn't be drawn (not added, or not a PDF/image): not asked again until added.
 	private var missing: Set<String> = []
+	/// Per file, how often it was added: a failure of a job sent before the latest add doesn't
+	/// mark it missing (the add was queued behind that job).
+	private var adds: [String: Int] = [:]
+	/// An image texture's long side at most (a big photo zoomed in would fill the budget alone),
+	/// and never over the device's largest 2D texture.
+	private let maxImagePx: Int
 
 	init(device: MTLDevice, budget: Int = 256 << 20) {
 		self.budget = budget
+		maxImagePx = min(4096, device.supportsFamily(.apple3) ? 16384 : 8192)
 		worker = Worker(device: device)
 		worker.deliver = { [weak self] job, r in
 			Task { @MainActor in self?.arrived(job, r) }
@@ -48,11 +55,13 @@ final class PageCache {
 
 	func addPdf(_ fileId: String, data: Data) {
 		missing.remove(fileId)
+		adds[fileId, default: 0] += 1
 		worker.addPdf(fileId, data)
 	}
 
 	func addImage(_ fileId: String, data: Data) {
 		missing.remove(fileId)
+		adds[fileId, default: 0] += 1
 		worker.addImage(fileId, data)
 	}
 
@@ -84,7 +93,7 @@ final class PageCache {
 			} else if !pending.contains(base) && !missing.contains(file) {
 				pending.insert(base)
 				let s = Self.baseScale(p)
-				worker.render(
+				submit(
 					Job(key: base, token: 0, file: file, page: p.page, density: s, frac: InkBox(lo: .zero, hi: .one),
 						width: Int((p.w * s).rounded(.up)), height: Int((p.h * s).rounded(.up)), maxPx: 0))
 			}
@@ -133,7 +142,7 @@ final class PageCache {
 				token += 1
 				pendingSharp[key] = (token, density, frac)
 				let px = Self.part(rect, frac)
-				worker.render(
+				submit(
 					Job(key: key, token: token, file: file, page: p.page, density: density, frac: frac,
 						width: Int(((px.hi.x - px.lo.x) * pxPerPt).rounded()), height: Int(((px.hi.y - px.lo.y) * pxPerPt).rounded()),
 						maxPx: 0))
@@ -195,6 +204,8 @@ final class PageCache {
 		var width: Int
 		var height: Int
 		var maxPx: Int
+		/// The file's add count when the job was sent (`adds`).
+		var added = 0
 		var kind: Kind { key.kind }
 	}
 
@@ -208,11 +219,19 @@ final class PageCache {
 		var native: Int
 	}
 
-	private func request(image file: String, _ key: Key, maxPx: Int) {
-		worker.render(Job(key: key, token: 0, file: file, page: 0, density: 0, frac: InkBox(lo: .zero, hi: .one), width: 0, height: 0, maxPx: maxPx))
+	private func submit(_ job: Job) {
+		var job = job
+		job.added = adds[job.file] ?? 0
+		worker.render(job)
 	}
 
-	/// A texture arrived (nil: the file isn't there or can't be drawn; asked again once it's added).
+	private func request(image file: String, _ key: Key, maxPx: Int) {
+		submit(Job(key: key, token: 0, file: file, page: 0, density: 0, frac: InkBox(lo: .zero, hi: .one), width: 0, height: 0, maxPx: maxPx))
+	}
+
+	/// A texture arrived. Nil: the file isn't there or can't be drawn; a base page or image job
+	/// sent after the file's latest add marks it missing (asked again once it's added). A failed
+	/// sharp job only drops that sharp part.
 	private func arrived(_ job: Job, _ r: Result?) {
 		let key = job.key
 		if key.kind == .sharp {
@@ -223,7 +242,7 @@ final class PageCache {
 			pending.remove(key)
 		}
 		guard let r else {
-			missing.insert(key.file)
+			if key.kind != .sharp && job.added == (adds[key.file] ?? 0) { missing.insert(key.file) }
 			return
 		}
 		if key.kind == .image { native[key.file] = r.native }
@@ -268,7 +287,7 @@ final class PageCache {
 	}
 
 	private func imagePx(_ item: InkItem, _ pxPerPt: Float) -> Int {
-		let want = Int((2 * Double(pxPerPt) * max(item.w, item.h)).rounded(.up))
+		let want = min(Int((2 * Double(pxPerPt) * max(item.w, item.h)).rounded(.up)), maxImagePx)
 		return max(16, min(want, native[Self.fileId(item)] ?? want))
 	}
 
