@@ -329,6 +329,11 @@ private struct InkHost: UIViewRepresentable {
 			DispatchQueue.main.asyncAfter(deadline: .now() + 1) { v.replay() }
 		} else if args.contains("-labStress") {
 			DispatchQueue.main.asyncAfter(deadline: .now() + 1) { v.stress(setCamera: { [c] cam in c.setCamera(cam) }) }
+		} else if args.contains("-labPdfStress") {
+			DispatchQueue.main.asyncAfter(deadline: .now() + 1) { v.stress(pdf: true, setCamera: { [c] cam in c.setCamera(cam) }) }
+		} else if args.contains("-labPdfDemo") {
+			// after the first layout, which puts the view at 100 %
+			DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { v.pdfDemo(show: { [c] cam in c.show(cam) }) }
 		} else if let i = args.firstIndex(of: "-labSave"), i + 1 < args.count {
 			// Simulator: the edit demo, saved to the given server (output on the console)
 			model.setTool(.lasso)

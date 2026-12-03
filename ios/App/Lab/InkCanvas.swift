@@ -93,6 +93,13 @@ final class InkCanvas: UIView, UIScrollViewDelegate, UIPencilInteractionDelegate
 		onZoom?(c.zoom)
 	}
 
+	/// Moves the scroll view so that the ink view's camera becomes `c` (demos).
+	func show(_ c: Camera) {
+		scroll.setZoomScale(c.zoom, animated: false)
+		scroll.contentOffset = CGPoint(x: Self.origin.x * c.zoom - c.translate.x, y: Self.origin.y * c.zoom - c.translate.y)
+		follow()
+	}
+
 	private func follow() {
 		let z = Double(scroll.zoomScale)
 		let o = scroll.contentOffset

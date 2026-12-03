@@ -8,6 +8,7 @@
 // stroke is a run of its own (it composites alone, as each stroke is its own path on the web).
 // A run is drawn as coverage (max blending, so overlapping capsules leave no seams) into a
 // coverage texture and composited in its colour, both within the run's box on screen (scissor).
+// Items (PDF pages, images) lie between the paper and the ink: textured quads from `PageCache`.
 // The overlays (settling strokes, the selection with its own affine, the live stroke) come last.
 // When the document changes, only the tiles of strokes that came or went are rebuilt, from
 // segments cached by stroke id.
@@ -81,6 +82,7 @@ final class InkView: UIView {
 			guard camera != oldValue else { return }
 			requestFrame()
 			onOverlay?()
+			cameraMoved()
 		}
 	}
 	var tool = InkTool.pen {
@@ -165,6 +167,14 @@ final class InkView: UIView {
 	private let paper: MTLRenderPipelineState
 	private let ink: MTLRenderPipelineState
 	private let wipe: MTLRenderPipelineState
+	private let itemPipeline: MTLRenderPipelineState
+	private let sampler: MTLSamplerState
+	/// Under a page until its texture is there.
+	private let white: MTLTexture
+	/// Textures of the items' content (PDF pages, images).
+	let pages: PageCache
+	/// Bumped on every camera change; the sharpening waits until it stays for 150 ms.
+	private var cameraStamp = 0
 	private var coverageTexture: MTLTexture?
 	/// Apple GPUs draw a frame in one render pass, the composite reading the coverage from tile
 	/// memory; the Simulator can't read render targets in a shader, so there each run is two
@@ -216,6 +226,7 @@ final class InkView: UIView {
 				try pipeline("fullVertex", "paperFragment", writes: 0, nil, one: one),
 				try pipeline("fullVertex", "inkFragment", writes: 0, "over", one: one),
 				try pipeline("fullVertex", "wipeFragment", writes: 1, nil, one: one),
+				try pipeline("itemVertex", "itemFragment", writes: 0, "over", one: one),
 			]
 		}
 		let ps: [MTLRenderPipelineState]
@@ -224,8 +235,18 @@ final class InkView: UIView {
 		} else {
 			(ps, onePass) = (try! pipelines(one: false), false)
 		}
-		(coverage, paper, ink, wipe) = (ps[0], ps[1], ps[2], ps[3])
+		(coverage, paper, ink, wipe, itemPipeline) = (ps[0], ps[1], ps[2], ps[3], ps[4])
+		let sd = MTLSamplerDescriptor()
+		(sd.minFilter, sd.magFilter, sd.mipFilter) = (.linear, .linear, .linear)
+		(sd.sAddressMode, sd.tAddressMode) = (.clampToEdge, .clampToEdge)
+		sampler = device.makeSamplerState(descriptor: sd)!
+		let wd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
+		wd.usage = .shaderRead
+		white = device.makeTexture(descriptor: wd)!
+		white.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: [UInt8](repeating: 255, count: 4), bytesPerRow: 4)
+		pages = PageCache(device: device)
 		super.init(frame: .zero)
+		pages.onReady = { [weak self] in self?.requestFrame() }
 		metal.device = device
 		metal.pixelFormat = .bgra8Unorm
 		metal.framebufferOnly = true
@@ -267,6 +288,29 @@ final class InkView: UIView {
 		l.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
 		l.add(to: .main, forMode: .common)
 		link = l
+	}
+
+	// MARK: camera
+
+	/// The view in document points.
+	private var shownBox: InkBox {
+		InkBox(lo: camera.toDoc(.zero), hi: camera.toDoc(CGPoint(x: bounds.width, y: bounds.height)))
+	}
+
+	/// 150 ms after the camera last changed, pages get their sharp parts (`zoomSettled`). A pan
+	/// counts too: pages that came into view get theirs.
+	private func cameraMoved() {
+		cameraStamp += 1
+		let stamp = cameraStamp
+		DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+			guard let self, stamp == self.cameraStamp else { return }
+			self.zoomSettled()
+		}
+	}
+
+	func zoomSettled() {
+		guard !doc.items.isEmpty else { return }
+		pages.sharpen(doc.items, pxPerPt: Float(camera.zoom * scale), visible: shownBox)
 	}
 
 	// MARK: document changes
@@ -564,10 +608,70 @@ final class InkView: UIView {
 		}
 	}
 
+	/// A generated PDF as a one-column grid at (40, 40): numbered A4 pages with a few lines of text
+	/// in three sizes, so sharpness shows. Returns its group id.
+	@discardableResult
+	func placeDemoPdf(pages n: Int) -> String {
+		let size = CGSize(width: 595, height: 842)
+		let text = "The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs. "
+		let data = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: size)).pdfData { ctx in
+			for i in 1...max(n, 1) {
+				ctx.beginPage()
+				let dark = UIColor(white: 0.1, alpha: 1)
+				("Page \(i)" as NSString).draw(at: CGPoint(x: 56, y: 56), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 28), .foregroundColor: dark])
+				let body: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 11), .foregroundColor: dark]
+				(String(repeating: text, count: 6) as NSString).draw(in: CGRect(x: 56, y: 110, width: 483, height: 160), withAttributes: body)
+				let small: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 7), .foregroundColor: dark]
+				(String(repeating: text, count: 5) as NSString).draw(in: CGRect(x: 56, y: 290, width: 483, height: 80), withAttributes: small)
+				UIColor(white: 0.6, alpha: 1).setFill()
+				UIRectFill(CGRect(x: 56, y: 790, width: 483, height: 0.5))
+				("\(i) / \(n)" as NSString).draw(at: CGPoint(x: 280, y: 798), withAttributes: small)
+			}
+		}
+		pages.addPdf("demo-pdf", data: data)
+		let gid = doc.placePdf(fileId: "demo-pdf", pages: PageCache.pageSizes(data) ?? [], at: SIMD2(40, 40))
+		changed()
+		return gid
+	}
+
+	/// `-labPdfDemo`: a 20-page PDF in a column (shown at 30 %) and a stroke on page 2; after 1 s
+	/// 400 % on page 1, and how long until its sharp part is drawn.
+	func pdfDemo(show: @escaping (Camera) -> Void) {
+		let all = doc.pages(placeDemoPdf(pages: 20))
+		guard all.count > 1 else { return }
+		let p2 = doc.rect(all[1])
+		add([(0..<200).map { i in
+			let u = Float(i) / 199
+			return InkSample(p: SIMD2(p2.lo.x + 70 + u * 420, p2.lo.y + 420 + sin(u * 14) * 18), force: 0.3 + 0.4 * u, t: Double(i) / 240)
+		}])
+		print("LAB pdf demo: \(all.count) pages, the stroke is on \(doc.strokes.last?.on ?? "nothing") (page 2 = \(all[1].id))")
+		show(Camera(zoom: 0.3, translate: SIMD2(20, 20)))
+		DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+			guard let self else { return }
+			let p1 = self.doc.rect(all[0])
+			show(Camera(zoom: 4, translate: -SIMD2(Double(p1.lo.x) + 40, Double(p1.lo.y) + 40) * 4))
+			let start = CACurrentMediaTime()
+			print("LAB pdf demo: 400 % on page 1")
+			Task { @MainActor [weak self] in
+				while CACurrentMediaTime() - start < 3 {
+					try? await Task.sleep(for: .milliseconds(5))
+					guard let self else { return }
+					let px = Float(self.camera.zoom * self.scale)
+					if self.pages.layers(for: all[0], pxPerPt: px, visible: self.shownBox).count > 1 {
+						print("LAB pdf demo: page 1 sharp after \(String(format: "%.0f", (CACurrentMediaTime() - start) * 1000)) ms")
+						return
+					}
+				}
+				print("LAB pdf demo: page 1 not sharp after 3 s")
+			}
+		}
+	}
+
 	/// `-labStress`: ~1,200 handwriting-like strokes over several tiles in three colours (a new
 	/// run every 10 strokes), then 4 s of zooming 0.2× → 4× and panning; prints main-thread and
 	/// GPU time per frame.
-	func stress(setCamera: @escaping (Camera) -> Void) {
+	/// `pdf` (`-labPdfStress`): the 20 demo pages under the strokes.
+	func stress(pdf: Bool = false, setCamera: @escaping (Camera) -> Void) {
 		var seed: UInt32 = 1
 		func rnd() -> Float {
 			seed = seed &* 1_664_525 &+ 1_013_904_223
@@ -593,6 +697,7 @@ final class InkView: UIView {
 			}
 		}
 		let placing = CACurrentMediaTime()
+		if pdf { placeDemoPdf(pages: 20) }
 		// the colour changes every 10 strokes: ~117 runs, the expensive case for drawing in order
 		let colors: [[Float]] = [settings.color, [0.1, 0.25, 0.75, 1], [0.8, 0.15, 0.15, 1]]
 		doc.add(all: new.enumerated().map { ($1, colors[($0 / 10) % 3]) })
@@ -615,7 +720,7 @@ final class InkView: UIView {
 			}
 			try? await Task.sleep(for: .milliseconds(200))
 			guard let self else { return }
-			print("LAB stress: \(new.count) strokes, \(self.runs.count) runs, \(segments) segments in \(self.tiles.count) tiles (placed in \(String(format: "%.0f", placed * 1000)) ms); main thread \(Self.summary(self.renderTimes)); GPU \(Self.summary(self.gpuTimes))")
+			print("LAB \(pdf ? "pdf stress" : "stress"): \(self.doc.items.count) items, \(new.count) strokes, \(self.runs.count) runs, \(segments) segments in \(self.tiles.count) tiles (placed in \(String(format: "%.0f", placed * 1000)) ms); main thread \(Self.summary(self.renderTimes)); GPU \(Self.summary(self.gpuTimes))")
 			// one erase through a full page: how long until the tiles are back
 			self.renderTimes = []
 			self.doc.beginGesture()
@@ -1110,7 +1215,31 @@ final class InkView: UIView {
 		}
 	}
 
-	/// One frame: the paper, the runs of the tiles in drawing order, then the overlays.
+	/// The items on screen in array order: a page white, then what the cache has of it (its base
+	/// texture, maybe a sharper part on top). Drawn right after the paper, in the frame's first pass.
+	private func drawItems(_ e: MTLRenderCommandEncoder, _ base: Uniforms, _ view: InkBox) {
+		guard !doc.items.isEmpty else { return }
+		pages.beginFrame()
+		var u = base
+		e.setRenderPipelineState(itemPipeline)
+		e.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
+		e.setFragmentSamplerState(sampler, index: 0)
+		let pxPerPt = Float(camera.zoom * scale)
+		func quad(_ t: MTLTexture, _ r: InkBox) {
+			var q = SIMD4(r.lo.x, r.lo.y, r.hi.x, r.hi.y)
+			e.setVertexBytes(&q, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+			e.setFragmentTexture(t, index: 0)
+			e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+		}
+		for item in doc.items {
+			let r = doc.rect(item)
+			guard r.intersects(view) else { continue }
+			if case .pdf = item.content { quad(white, r) }
+			for (t, rect) in pages.layers(for: item, pxPerPt: pxPerPt, visible: view) { quad(t, rect) }
+		}
+	}
+
+	/// One frame: the paper, the items, the runs of the tiles in drawing order, then the overlays.
 	private func render() {
 		let began = CACurrentMediaTime()
 		defer { renderTimes.append(CACurrentMediaTime() - began) }
@@ -1139,6 +1268,8 @@ final class InkView: UIView {
 		first.setRenderPipelineState(paper)
 		first.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
 		first.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+		let lo = camera.toDoc(.zero), hi = camera.toDoc(CGPoint(x: bounds.width, y: bounds.height))
+		drawItems(first, u, InkBox(lo: lo, hi: hi))
 		let target: Target
 		if onePass {
 			target = .pass(first)
@@ -1148,7 +1279,6 @@ final class InkView: UIView {
 		}
 
 		// the finished strokes, run by run
-		let lo = camera.toDoc(.zero), hi = camera.toDoc(CGPoint(x: bounds.width, y: bounds.height))
 		let shown = tiles.values.filter { $0.count > 0 && all($0.lo .<= hi) && all($0.hi .>= lo) }
 		for run in runs where all(run.lo .<= hi) && all(run.hi .>= lo) {
 			guard let rect = scissor(run.lo, run.hi) else { continue }
@@ -1279,6 +1409,25 @@ final class InkView: UIView {
 			float half_ = max(0.4 * u.zoom, 0.25 / u.scale);
 			float c = clamp(0.5 - (d - half_) * u.scale, 0.0, 1.0) * smoothstep(0.25, 0.4, u.zoom);
 			return float4(mix(float3(1.0), u.rule.rgb, c), 1.0);
+		}
+
+		// an item: a textured quad, `r` = its rect in document points (lo, hi); premultiplied texels
+		struct ItemOut { float4 pos [[position]]; float2 uv; };
+
+		vertex ItemOut itemVertex(uint vid [[vertex_id]], constant float4 &r [[buffer(0)]], constant Uniforms &u [[buffer(1)]]) {
+			float2 uv = float2(float(vid & 1), float((vid >> 1) & 1));
+			float2 p = place(mix(r.xy, r.zw, uv), u);
+			ItemOut o;
+			o.pos = float4(p.x / u.size.x * 2 - 1, 1 - p.y / u.size.y * 2, 0, 1);
+			o.uv = uv;
+			return o;
+		}
+
+		fragment float4 itemFragment1(ItemOut in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {
+			return t.sample(s, in.uv);
+		}
+		fragment float4 itemFragment0(ItemOut in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {
+			return t.sample(s, in.uv);
 		}
 
 		fragment Cov wipeFragment1(FullOut in [[stage_in]]) { return { float4(0) }; }
