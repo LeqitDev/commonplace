@@ -2,7 +2,7 @@
 // what lies under the eraser), lasso selection, transforms, duplicate, recolour, undo/redo, and
 // which page a stroke belongs to. Strokes are values: a change makes a new stroke with a new id, so
 // shape caches keyed by id never go stale and undo restores an older array. The ink lab's Metal
-// view draws what this holds.
+// view draws what this holds. Placing, laying out, moving and deleting items: InkDocument+Items.swift.
 import Foundation
 
 /// `x' = a·x + c·y + tx`, `y' = b·x + d·y + ty`, as CGAffineTransform and the format's `t`.
@@ -109,20 +109,37 @@ public struct InkBox: Equatable, Sendable {
 }
 
 extension InkItem {
-	/// The placement, if the item is a PDF page.
+	/// The placement, if the item is a PDF page (setting it changes only a PDF page's placement).
 	var pdf: PdfPlacement? {
-		if case .pdf(_, let p) = content { return p }
-		return nil
+		get {
+			if case .pdf(_, let p) = content { return p }
+			return nil
+		}
+		set {
+			if case .pdf(let f, _) = content, let p = newValue { content = .pdf(fileId: f, pdf: p) }
+		}
 	}
+}
+
+/// The box around points (scalar on purpose: generic SIMD comparisons are very slow in Debug builds).
+func bounds(_ points: [SIMD2<Float>]) -> InkBox {
+	var lo = SIMD2<Float>(repeating: .infinity), hi = SIMD2<Float>(repeating: -.infinity)
+	for p in points {
+		if p.x < lo.x { lo.x = p.x }
+		if p.y < lo.y { lo.y = p.y }
+		if p.x > hi.x { hi.x = p.x }
+		if p.y > hi.y { hi.y = p.y }
+	}
+	return InkBox(lo: lo, hi: hi)
 }
 
 public final class InkDocument {
 	/// In drawing order.
-	public private(set) var strokes: [DocStroke] = [] {
+	public internal(set) var strokes: [DocStroke] = [] {
 		didSet { layout += 1 }
 	}
 	/// Placed items (PDF pages, images, …), bottom first.
-	public private(set) var items: [InkItem] = [] {
+	public internal(set) var items: [InkItem] = [] {
 		didSet { version += 1 }
 	}
 	/// Bumped by every change of `strokes` (position and grid catch up lazily).
@@ -138,7 +155,7 @@ public final class InkDocument {
 		}
 	}
 
-	private var shapes: [Int: [InkPoint]] = [:]
+	var shapes: [Int: [InkPoint]] = [:]
 	private var boxes: [Int: InkBox] = [:]
 	/// A history step: strokes and items together.
 	private struct Snapshot {
@@ -219,7 +236,7 @@ public final class InkDocument {
 	}
 
 	/// `shape(_:)` of a stroke that may not be in `strokes` yet.
-	private func shape(of st: DocStroke) -> [InkPoint] {
+	func shape(of st: DocStroke) -> [InkPoint] {
 		if let s = shapes[st.id] { return s }
 		let k = st.t.scale
 		let s = InkShape.points(st.samples, settings: settings, final: true).map { InkPoint(st.t.apply($0.p), $0.r * k) }
@@ -262,10 +279,17 @@ public final class InkDocument {
 	}
 
 	/// The item the points belong to (spec "Page region"): an item holding at least half of them,
-	/// the topmost first; else the region of a grid PDF's page (its cell, and with `beside` its
-	/// row's band beyond the grid), the PDF placed last first; else nil. Items in `except` don't count.
+	/// the topmost first; else the region of a grid PDF's page: first its cell (every grid before
+	/// any band, so a grid's gutters stay its own beside another grid), then with `beside` its row's
+	/// band beyond the grid; the PDF placed last first; else nil. Items in `except` don't count.
 	public func owner(of points: [SIMD2<Float>], except: Set<String> = []) -> String? {
+		owner(of: points, except: except, regions: gridRegions())
+	}
+
+	/// `owner(of:except:)` with the grid regions built once (`gridRegions()`) for many strokes.
+	func owner(of points: [SIMD2<Float>], except: Set<String> = [], regions: [Region]) -> String? {
 		guard !points.isEmpty else { return nil }
+		let bb = bounds(points)
 		func most(_ inside: (SIMD2<Float>) -> Bool) -> Bool {
 			var n = 0
 			for p in points where inside(p) { n += 1 }
@@ -273,21 +297,27 @@ public final class InkDocument {
 		}
 		for item in items.reversed() where !except.contains(item.id) {
 			let b = rect(item)
+			guard b.intersects(bb) else { continue }
 			// scalar on purpose: generic SIMD comparisons are very slow in Debug builds
 			if most({ $0.x >= b.lo.x && $0.x <= b.hi.x && $0.y >= b.lo.y && $0.y <= b.hi.y }) { return item.id }
 		}
-		var gids: [String] = []  // last placed first
-		for item in items.reversed() {
-			if let p = item.pdf, p.layout.layout != .free, !gids.contains(p.gid) { gids.append(p.gid) }
-		}
-		for gid in gids {
-			for r in regions(gid).reversed() where !except.contains(r.id) && most(r.holds) { return r.id }
-		}
+		for r in regions where !except.contains(r.id) && r.cell.intersects(bb) && most(r.inCell) { return r.id }
+		for r in regions where r.band != nil && !except.contains(r.id) && r.reaches(bb) && most(r.holds) { return r.id }
 		return nil
 	}
 
+	/// The regions of every grid PDF (not free ones), the PDF placed last first, each one's last
+	/// page first.
+	func gridRegions() -> [Region] {
+		var gids: [String] = []
+		for item in items.reversed() {
+			if let p = item.pdf, p.layout.layout != .free, !gids.contains(p.gid) { gids.append(p.gid) }
+		}
+		return gids.flatMap { regions($0).reversed() }
+	}
+
 	/// Where ink counts as being on a grid PDF's page, in layout order.
-	private struct Region {
+	struct Region {
 		var id: String
 		var cell: InkBox
 		/// With `beside`: the row's band, from `cell`'s along-flow range; `first`/`last` own the part
@@ -297,19 +327,38 @@ public final class InkDocument {
 		var first: Bool
 		var last: Bool
 
+		func inCell(_ p: SIMD2<Float>) -> Bool {
+			p.x >= cell.lo.x && p.x <= cell.hi.x && p.y >= cell.lo.y && p.y <= cell.hi.y
+		}
+
 		func holds(_ p: SIMD2<Float>) -> Bool {
-			if p.x >= cell.lo.x && p.x <= cell.hi.x && p.y >= cell.lo.y && p.y <= cell.hi.y { return true }
+			if inCell(p) { return true }
 			guard let b = band else { return false }
 			let (u, v) = transposed ? (p.y, p.x) : (p.x, p.y)
 			let (u0, u1, v0, v1) = transposed ? (b.lo.y, b.hi.y, b.lo.x, b.hi.x) : (b.lo.x, b.hi.x, b.lo.y, b.hi.y)
 			return v >= v0 && v <= v1 && ((first && u < u0) || (last && u > u1))
 		}
+
+		/// Whether points within `bb` may lie in the region.
+		func reaches(_ bb: InkBox) -> Bool {
+			if cell.intersects(bb) { return true }
+			guard let b = band else { return false }
+			let (u0, u1, v0, v1) = transposed ? (bb.lo.y, bb.hi.y, bb.lo.x, bb.hi.x) : (bb.lo.x, bb.hi.x, bb.lo.y, bb.hi.y)
+			let (bu0, bu1, bv0, bv1) = transposed ? (b.lo.y, b.hi.y, b.lo.x, b.hi.x) : (b.lo.x, b.hi.x, b.lo.y, b.hi.y)
+			return v0 <= bv1 && v1 >= bv0 && ((first && u0 < bu0) || (last && u1 > bu1))
+		}
 	}
 
-	private func regions(_ gid: String) -> [Region] {
+	/// The grid input of pages (in slot order).
+	func gridPages(_ pages: [InkItem]) -> [GridPage] {
+		pages.map { GridPage(w: $0.pdf!.w, h: $0.pdf!.h, alone: $0.pdf!.alone ?? false, space: $0.pdf!.space ?? 0) }
+	}
+
+	/// A PDF's page regions in layout order; `beside` overrides the layout's.
+	func regions(_ gid: String, beside: Bool? = nil) -> [Region] {
 		let pages = pages(gid)
 		guard let first = pages.first, let layout = first.pdf?.layout else { return [] }
-		let grid = pages.map { GridPage(w: $0.pdf!.w, h: $0.pdf!.h, alone: $0.pdf!.alone ?? false, space: $0.pdf!.space ?? 0) }
+		let grid = gridPages(pages)
 		// the group's origin, from where its first page sits
 		let r0 = layout.gridRects(grid)[0]
 		let (ox, oy) = (first.x - r0.x, first.y - r0.y)
@@ -318,15 +367,16 @@ public final class InkDocument {
 		}
 		let cells = layout.gridCells(grid)
 		let transposed = layout.layout == .row || (layout.layout == .grid && layout.cols == nil && layout.rows != nil)
+		let besideOn = beside ?? layout.besideOn
 		return cells.indices.map { i in
 			let c = cells[i]
 			return Region(
-				id: pages[i].id, cell: box(c.cell), band: layout.besideOn ? box(c.band) : nil, transposed: transposed,
+				id: pages[i].id, cell: box(c.cell), band: besideOn ? box(c.band) : nil, transposed: transposed,
 				first: i == 0 || cells[i - 1].line != c.line, last: i == cells.count - 1 || cells[i + 1].line != c.line)
 		}
 	}
 
-	private func owner(of st: DocStroke) -> String? { owner(of: shape(of: st).map(\.p)) }
+	func owner(of st: DocStroke, regions: [Region]) -> String? { owner(of: shape(of: st).map(\.p), regions: regions) }
 
 	// MARK: undo
 
@@ -355,7 +405,7 @@ public final class InkDocument {
 	/// Undo steps kept (each is a copy of the stroke and item lists; the strokes' samples are shared).
 	public static let undoLimit = 100
 
-	private func change(bump: Bool = true, _ body: () -> Void) {
+	func change(bump: Bool = true, _ body: () -> Void) {
 		if gestureStart == nil {
 			undoStack.append(snapshot)
 			if undoStack.count > Self.undoLimit { undoStack.removeFirst() }
@@ -387,7 +437,7 @@ public final class InkDocument {
 
 	// MARK: editing
 
-	private func newId() -> Int {
+	func newId() -> Int {
 		defer { nextId += 1 }
 		return nextId
 	}
@@ -400,7 +450,7 @@ public final class InkDocument {
 	@discardableResult
 	public func add(_ samples: [InkSample], color: [Float], t: Affine = .identity) -> Int {
 		var st = DocStroke(id: newId(), samples: samples, t: t, color: color, z: newZ())
-		st.on = owner(of: st)
+		st.on = owner(of: st, regions: gridRegions())
 		change(bump: false) { strokes.append(st) }
 		return st.id
 	}
@@ -409,10 +459,11 @@ public final class InkDocument {
 	@discardableResult
 	public func add(all list: [(samples: [InkSample], color: [Float])]) -> [Int] {
 		var ids: [Int] = []
+		let regions = gridRegions()
 		change(bump: false) {
 			for (samples, color) in list {
 				var st = DocStroke(id: newId(), samples: samples, t: .identity, color: color, z: newZ())
-				st.on = owner(of: st)
+				st.on = owner(of: st, regions: regions)
 				strokes.append(st)
 				ids.append(st.id)
 			}
@@ -541,19 +592,15 @@ public final class InkDocument {
 		}
 	}
 
-	/// New strokes (new ids) from `ids` changed by `make`, in place; their shapes come from the
-	/// old ones mapped by `m` when given. `reown`: decides again which page they belong to.
-	private func replace(_ ids: [Int], mapping m: Affine?, reown: Bool = false, _ make: (DocStroke, Int) -> DocStroke) -> [Int] {
+	/// New strokes (new ids) from `ids` changed by `make` (not in shape), in place.
+	private func replace(_ ids: [Int], _ make: (DocStroke, Int) -> DocStroke) -> [Int] {
 		let want = Set(ids)
 		var out: [Int] = []
 		change {
 			for i in strokes.indices where want.contains(strokes[i].id) {
 				let old = strokes[i]
-				var new = make(old, newId())
-				if let s = shapes[old.id] {
-					shapes[new.id] = m.map { m in s.map { InkPoint(m.apply($0.p), $0.r * m.scale) } } ?? s
-				}
-				if reown { new.on = owner(of: new) }
+				let new = make(old, newId())
+				shapes[new.id] = shapes[old.id]
 				strokes[i] = new
 				out.append(new.id)
 			}
@@ -561,19 +608,8 @@ public final class InkDocument {
 		return out
 	}
 
-	/// Applies `m` after the strokes' own transforms.
-	public func transform(_ ids: [Int], by m: Affine) -> [Int] {
-		replace(ids, mapping: m, reown: true) { st, id in DocStroke(id: id, samples: st.samples, t: st.t.then(m), color: st.color, z: st.z) }
-	}
-
 	public func recolor(_ ids: [Int], _ color: [Float]) -> [Int] {
-		replace(ids, mapping: nil) { st, id in DocStroke(id: id, samples: st.samples, t: st.t, color: color, z: st.z, on: st.on) }
-	}
-
-	public func delete(_ ids: [Int]) {
-		let gone = Set(ids)
-		guard strokes.contains(where: { gone.contains($0.id) }) else { return }
-		change { strokes.removeAll { gone.contains($0.id) } }
+		replace(ids) { st, id in DocStroke(id: id, samples: st.samples, t: st.t, color: color, z: st.z, on: st.on) }
 	}
 
 	/// Copies on top, moved by `offset`.
@@ -581,11 +617,12 @@ public final class InkDocument {
 		let want = Set(ids)
 		let m = Affine.translate(offset)
 		var out: [Int] = []
+		let regions = gridRegions()
 		change {
 			for st in strokes where want.contains(st.id) {
 				var copy = DocStroke(id: newId(), samples: st.samples, t: st.t.then(m), color: st.color, z: newZ())
 				if let s = shapes[st.id] { shapes[copy.id] = s.map { InkPoint(m.apply($0.p), $0.r) } }
-				copy.on = owner(of: copy)
+				copy.on = owner(of: copy, regions: regions)
 				strokes.append(copy)
 				out.append(copy.id)
 			}

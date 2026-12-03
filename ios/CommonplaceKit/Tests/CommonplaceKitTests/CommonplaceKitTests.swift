@@ -588,3 +588,140 @@ extension InkDocument {
 	doc.eraseCut(at: SIMD2(148, 50), radius: 2)
 	#expect(doc.strokes.filter { $0.color == [1, 0, 0, 1] }.map(\.on) == ["p1", "p1"])
 }
+
+// MARK: item operations
+
+fileprivate extension InkItem {
+	/// The placement's layout, for a PDF page.
+	var pdfLayout: PdfLayout? {
+		if case .pdf(_, let p) = content { return p.layout }
+		return nil
+	}
+}
+
+@Test func reorderCarriesTheInkOfEveryPageThatMoved() {
+	let doc = InkDocument(settings: plainPen())
+	let gid = doc.placePdf(fileId: "f", pages: Array(repeating: (100, 140), count: 3), at: .zero)
+	let note = doc.add(row(5, at: SIMD2(10, 180)), color: [0, 0, 0, 1])  // on page 1 (y 164…304)
+	let noteTop = doc.box(note).lo.y
+	let other = doc.add(row(5, at: SIMD2(500, 500)), color: [0, 0, 0, 1])  // loose (below the grid)
+	doc.reorder("\(gid).1", toSlot: 0)
+	#expect(doc.pages(gid).map(\.id) == ["\(gid).1", "\(gid).0", "\(gid).2"])
+	let moved = doc.strokes.first { $0.on == "\(gid).1" }!
+	#expect(abs(doc.box(moved.id).lo.y - (noteTop - 164)) < 0.01)
+	#expect(doc.index(of: other) != nil)  // untouched: same id
+}
+
+@Test func notesBesideFollowAReorderOnlyWithBesideOn() {
+	let doc = InkDocument(settings: plainPen())
+	let gid = doc.placePdf(fileId: "f", pages: Array(repeating: (100, 140), count: 3), at: .zero)
+	let img = doc.placeImage(fileId: "img", w: 50, h: 50, at: SIMD2(400, 170))
+	doc.add(row(5, at: SIMD2(300, 200)), color: [0, 0, 0, 1])  // beside page 1
+	doc.add(row(5, at: SIMD2(405, 180)), color: [0, 0, 0, 1])  // on the image, level with page 1
+	#expect(doc.strokes.map(\.on) == ["\(gid).1", img])
+	var l = doc.pages(gid)[0].pdfLayout!  // test helper: the placement's layout
+	l.beside = false
+	doc.setLayout(gid, l)
+	#expect(doc.strokes[0].on == nil)  // re-decided: no longer the page's
+	doc.reorder("\(gid).1", toSlot: 0)
+	#expect(doc.box(doc.strokes[0].id).lo.y > 190)  // stayed put
+}
+
+@Test func undoRestoresPagesAndTheirInk() {
+	let doc = InkDocument(settings: plainPen())
+	let gid = doc.placePdf(fileId: "f", pages: Array(repeating: (100, 140), count: 2), at: .zero)
+	doc.add(row(5, at: SIMD2(10, 180)), color: [0, 0, 0, 1])
+	let (items, strokes) = (doc.items, doc.strokes)
+	var l = PdfLayout.grid(cols: 2)
+	doc.setLayout(gid, l)
+	l.gap = 80
+	doc.setLayout(gid, l)
+	doc.undo(); doc.undo()
+	#expect(doc.items == items && doc.strokes.map(\.samples) == strokes.map(\.samples) && doc.strokes.map(\.t) == strokes.map(\.t))
+}
+
+@Test func movingAGridPageMovesTheWholePdfAndFreePagesAlone() {
+	let doc = InkDocument(settings: plainPen())
+	let gid = doc.placePdf(fileId: "f", pages: Array(repeating: (100, 140), count: 2), at: .zero)
+	_ = doc.transform([], items: ["\(gid).0"], by: .translate(SIMD2(50, 0)))
+	#expect(doc.pages(gid).map(\.x) == [50, 50])
+	var free = doc.pages(gid)[0].pdfLayout!
+	free.layout = .free
+	doc.setLayout(gid, free)
+	_ = doc.transform([], items: ["\(gid).1"], by: .scale(2, about: SIMD2(50, 164)))
+	#expect(doc.pages(gid)[1].w == 200 && doc.pages(gid)[0].w == 100)
+}
+
+@Test func deletingAPageDeletesItsInkAndClosesTheGrid() {
+	let doc = InkDocument(settings: plainPen())
+	let gid = doc.placePdf(fileId: "f", pages: Array(repeating: (100, 140), count: 3), at: .zero)
+	doc.add(row(5, at: SIMD2(10, 20)), color: [0, 0, 0, 1])
+	doc.delete([], items: ["\(gid).0"])
+	#expect(doc.strokes.isEmpty && doc.pages(gid).map(\.y) == [0, 164])
+}
+
+@Test func inkInAGridsGutterIsNotTakenByTheNextGridsBand() {
+	let doc = InkDocument(settings: plainPen())
+	let a = doc.placePdf(fileId: "a", pages: Array(repeating: (100, 140), count: 2), at: .zero)
+	let b = doc.placePdf(fileId: "b", pages: Array(repeating: (100, 140), count: 2), at: SIMD2(300, 0))
+	doc.add(row(5, at: SIMD2(10, 150)), color: [0, 0, 0, 1])  // a's gutter, level with b's first row
+	doc.add(row(5, at: SIMD2(200, 150)), color: [0, 0, 0, 1])  // between the grids: b's band (placed last)
+	#expect(doc.strokes.map(\.on) == ["\(a).0", "\(b).0"])
+}
+
+@Test func placingPutsTheGroupAtTheOriginOnTop() {
+	let doc = InkDocument(settings: plainPen())
+	let img = doc.placeImage(fileId: "i", w: 50, h: 40, at: SIMD2(5, 6))
+	let gid = doc.placePdf(fileId: "f", pages: [(100, 140), (80, 140)], at: SIMD2(10, 20))
+	#expect(doc.items.map(\.id) == [img, "\(gid).0", "\(gid).1"])
+	#expect(doc.rect(doc.items[0]) == InkBox(lo: SIMD2(5, 6), hi: SIMD2(55, 46)))
+	#expect(doc.pages(gid).map(\.x) == [10, 20] && doc.pages(gid).map(\.y) == [20, 184])
+	#expect(doc.pages(gid)[0].pdfLayout == .grid())
+	#expect(doc.item(at: SIMD2(20, 30)) == "\(gid).0")  // the topmost
+	#expect(doc.item(at: SIMD2(200, 30)) == nil)
+	doc.undo()
+	#expect(doc.items.map(\.id) == [img] && doc.item(at: SIMD2(20, 30)) == img)
+}
+
+@Test func ownRowScaleAndTheSlotForADroppedPage() {
+	let doc = InkDocument(settings: plainPen())
+	let gid = doc.placePdf(fileId: "f", pages: Array(repeating: (100, 140), count: 3), at: .zero)
+	doc.setLayout(gid, .grid(cols: 2))  // p0 p1 / p2
+	#expect(doc.pages(gid).map(\.y) == [0, 0, 164] && doc.pages(gid).map(\.x) == [0, 124, 0])
+	doc.setAlone("\(gid).1", true)  // p0 / p1 / p2
+	#expect(doc.pages(gid).map(\.y) == [0, 164, 328])
+	#expect(doc.slot(for: "\(gid).0", at: SIMD2(200, 250)) == 1)  // p1's cell spans the grid
+	#expect(doc.slot(for: "\(gid).0", at: SIMD2(40, 400)) == 2)
+	let note = doc.add(row(5, at: SIMD2(10, 340)), color: [0, 0, 0, 1])  // on p2
+	let x0 = doc.box(note).lo.x
+	_ = doc.transform([], items: ["\(gid).2"], by: .scale(2, about: .zero))  // the whole grid
+	#expect(doc.pages(gid).map(\.y) == [0, 328, 656] && doc.pages(gid)[0].pdfLayout?.scale == 2)
+	#expect(abs(doc.box(doc.strokes[0].id).lo.x - 2 * x0) < 0.01)
+}
+
+@Test func lassoSelectsItemsWithHalfTheirArea() {
+	let doc = InkDocument(settings: plainPen())
+	let a = doc.placeImage(fileId: "a", w: 100, h: 100, at: .zero)
+	let b = doc.placeImage(fileId: "b", w: 100, h: 100, at: SIMD2(200, 0))
+	func lasso(to x: Float) -> [SIMD2<Float>] { [SIMD2(-10, -10), SIMD2(x, -10), SIMD2(x, 110), SIMD2(-10, 110)] }
+	#expect(doc.selectItems(lasso: lasso(to: 240)) == [a])  // b: 3 of 8 columns
+	#expect(doc.selectItems(lasso: lasso(to: 260)) == [a, b])  // b: 5 of 8
+}
+
+@Test func movingAnImageMovesItsInkOnceAndLooseInkIsReowned() {
+	let doc = InkDocument(settings: plainPen())
+	let b = doc.placeImage(fileId: "b", w: 100, h: 100, at: SIMD2(0, 200))
+	let a = doc.placeImage(fileId: "a", w: 100, h: 100, at: SIMD2(300, 0))
+	let on = doc.add(row(5, at: SIMD2(310, 10)), color: [0, 0, 0, 1])
+	let loose = doc.add(row(5, at: SIMD2(10, 50)), color: [0, 0, 0, 1])
+	#expect(doc.strokes.map(\.on) == [a, nil])
+	let y0 = doc.box(on).lo.y
+	let ids = doc.transform([on, loose], items: [a], by: .translate(SIMD2(0, 200)))
+	#expect(ids.count == 2 && doc.strokes.map(\.on) == [a, b])
+	#expect(abs(doc.box(ids[0]).lo.y - (y0 + 200)) < 0.01)  // moved once
+	#expect(doc.rect(doc.items[1]).lo == SIMD2(300, 200))
+	doc.delete([], items: [a])
+	#expect(doc.items.map(\.id) == [b] && doc.strokes.map(\.on) == [b])
+	doc.undo()
+	#expect(doc.items.map(\.id) == [b, a] && doc.strokes.count == 2)
+}
