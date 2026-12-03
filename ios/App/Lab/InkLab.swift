@@ -20,6 +20,8 @@ final class LabModel {
 	var eraserMode = EraserMode.stroke
 	/// Eraser radius in screen points.
 	var eraserSize: Float = 10
+	/// The lasso's "Ink only / Ink + objects".
+	var lassoObjects = false
 
 	func setTool(_ t: InkTool) {
 		guard t != tool else { return }
@@ -120,7 +122,7 @@ struct InkLab: View {
 			HStack(spacing: 0) {
 				InkHost(
 					model: model, settings: settings, fingers: fingers, demo: demo, tool: model.tool, eraserMode: model.eraserMode,
-					eraserSize: model.eraserSize)
+					eraserSize: model.eraserSize, lassoObjects: model.lassoObjects)
 					.overlay(alignment: .topLeading) { label("Ours") }
 				if !onlyOurs {
 					Rectangle().fill(.separator).frame(width: 1)
@@ -162,6 +164,10 @@ struct InkLab: View {
 			}
 			.pickerStyle(.segmented)
 			.frame(width: 150)
+			Toggle(isOn: Binding(get: { model.lassoObjects }, set: { model.lassoObjects = $0 })) {
+				Text(model.lassoObjects ? "Ink + objects" : "Ink only")
+			}
+			.help("What the lasso selects")
 		}
 		ToolbarItemGroup(placement: .topBarTrailing) {
 			Picker("PencilKit ink", selection: $pkInk) {
@@ -312,6 +318,7 @@ private struct InkHost: UIViewRepresentable {
 	let tool: InkTool
 	let eraserMode: EraserMode
 	let eraserSize: Float
+	let lassoObjects: Bool
 
 	func makeUIView(context: Context) -> InkCanvas {
 		let c = model.canvas
@@ -332,6 +339,9 @@ private struct InkHost: UIViewRepresentable {
 		} else if args.contains("-labPdfStress") {
 			DispatchQueue.main.asyncAfter(deadline: .now() + 1) { v.stress(pdf: true, setCamera: { [c] cam in c.setCamera(cam) }) }
 		} else if args.contains("-labPdfDemo") {
+			// the lasso with objects, for the selection steps
+			model.setTool(.lasso)
+			model.lassoObjects = true
 			// after the first layout, which puts the view at 100 %
 			DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { v.pdfDemo(show: { [c] cam in c.show(cam) }) }
 		} else if let i = args.firstIndex(of: "-labSave"), i + 1 < args.count {
@@ -366,6 +376,7 @@ private struct InkHost: UIViewRepresentable {
 		c.ink.tool = tool
 		c.ink.eraserMode = eraserMode
 		c.ink.eraserSize = eraserSize
+		c.ink.lassoObjects = lassoObjects
 	}
 }
 

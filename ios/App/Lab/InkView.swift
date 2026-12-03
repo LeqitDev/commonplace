@@ -59,6 +59,11 @@ struct SelectionFrame {
 	var rotateHandle: CGPoint
 	/// A handle or the selection is being dragged.
 	var dragging: Bool
+	/// False while items are selected (they only move and scale): no rotate handle.
+	var canRotate: Bool
+	/// A dragged page of a laid-out PDF: the cell it would drop into (screen corners), when that
+	/// isn't its own.
+	var drop: [CGPoint]?
 }
 
 final class InkView: UIView {
@@ -97,6 +102,8 @@ final class InkView: UIView {
 	/// Eraser radius in screen points.
 	var eraserSize: Float = 10
 	var fingers = false
+	/// The lasso's "Ink + objects": it also selects items, and a tap selects the item under it.
+	var lassoObjects = false
 	/// After a stroke: its sample rate and touch → screen times.
 	var onStats: ((InkStats) -> Void)?
 	var onStroke: (() -> Void)?
@@ -124,8 +131,11 @@ final class InkView: UIView {
 	private(set) var eraserAt: SIMD2<Float>?
 	private var lastErase: SIMD2<Float>?
 
-	// selection: strokes out of the tiles, drawn with `selT` on top of their own transforms
+	// selection: strokes out of the tiles, drawn with `selT` on top of their own transforms;
+	// selected items are drawn with `selT` in the item layer, their attached strokes are in
+	// `selection`
 	private(set) var selection: [Int] = []
+	private(set) var selectedItems: [String] = []
 	private var selBox = InkBox(lo: .zero, hi: .zero)
 	private var selT = Affine.identity
 	/// The selection as runs (in order): buffer, segment count, colour.
@@ -316,10 +326,12 @@ final class InkView: UIView {
 	// MARK: document changes
 
 	/// After a change of the document or the selection: tiles catch up at the next frame.
+	/// Moved or added items get their sharp parts without a camera change.
 	private func changed() {
 		tilesDirty = true
 		requestFrame()
 		onOverlay?()
+		if !doc.items.isEmpty { cameraMoved() }
 	}
 
 	func undo() {
@@ -357,17 +369,34 @@ final class InkView: UIView {
 
 	// MARK: selection
 
-	/// Selects strokes: they leave the tiles and are drawn from their own buffers.
-	func select(_ ids: [Int]) {
-		selection = ids
+	private var hasSelection: Bool { !selection.isEmpty || !selectedItems.isEmpty }
+
+	/// Selects strokes and items: the strokes leave the tiles and are drawn from their own buffers,
+	/// with every stroke attached to a selected item. A page of a laid-out PDF brings the whole PDF,
+	/// unless it is the only thing selected (then a drag reorders it).
+	func select(_ ids: [Int], items: [String] = []) {
+		var want = Set(items)
+		let picked = doc.items.filter { want.contains($0.id) }
+		let grids = picked.compactMap(\.pdf).filter { $0.layout.layout != .free }
+		if !grids.isEmpty {
+			let page = picked[0].id
+			let single = picked.count == 1 && ids.allSatisfy { id in doc.index(of: id).map { doc.strokes[$0].on == page } ?? true }
+			if !single {
+				for p in grids { want.formUnion(doc.pages(p.gid).map(\.id)) }
+			}
+		}
+		selectedItems = doc.items.filter { want.contains($0.id) }.map(\.id)
+		let loose = Set(ids)
+		selection = doc.strokes.filter { loose.contains($0.id) || ($0.on.map { want.contains($0) } ?? false) }.map(\.id)
 		selT = .identity
 		buildSelection()
 		changed()
 	}
 
 	func deselect() {
-		guard !selection.isEmpty else { return }
+		guard hasSelection else { return }
 		selection = []
+		selectedItems = []
 		selBuffers = []
 		drag = nil
 		changed()
@@ -375,8 +404,14 @@ final class InkView: UIView {
 
 	private func buildSelection() {
 		selBuffers = []
-		guard let b = doc.box(selection) else {
+		var b = doc.box(selection)
+		for item in doc.items where selectedItems.contains(item.id) {
+			let r = doc.rect(item)
+			b = b.map { InkBox(lo: simd_min($0.lo, r.lo), hi: simd_max($0.hi, r.hi)) } ?? r
+		}
+		guard let b else {
 			selection = []
+			selectedItems = []
 			return
 		}
 		selBox = b
@@ -403,19 +438,41 @@ final class InkView: UIView {
 		return out
 	}
 
-	/// Bakes the selection's affine into its strokes (one undo step).
+	/// The selected page when it is a page of a laid-out PDF alone (with its strokes): a drag
+	/// reorders it, the scale handle scales the whole PDF.
+	private var reorderPage: InkItem? {
+		guard selectedItems.count == 1, let item = doc.items.first(where: { $0.id == selectedItems[0] }),
+			let p = item.pdf, p.layout.layout != .free,
+			// loose strokes too (a one-page PDF lassoed with ink): moved as usual
+			selection.allSatisfy({ id in doc.index(of: id).map { doc.strokes[$0].on == item.id } ?? true })
+		else { return nil }
+		return item
+	}
+
+	/// Bakes the selection's affine into it (one undo step): strokes and items move, a lone page of
+	/// a laid-out PDF drops into the slot nearest to its centre (or, scaled, scales its PDF).
 	private func bakeSelection() {
-		guard !selection.isEmpty, selT != .identity else { return }
-		let ids = doc.transform(selection, by: selT)
-		selection = ids
-		selT = .identity
-		buildSelection()
-		changed()
+		guard hasSelection, selT != .identity else { return }
+		if let page = reorderPage, let p = page.pdf {
+			if abs(selT.scale - 1) > 1e-4 {
+				var layout = p.layout
+				layout.scale *= Double(selT.scale)
+				doc.setLayout(p.gid, layout)
+			} else {
+				let r = doc.rect(page)
+				doc.reorder(page.id, toSlot: doc.slot(for: page.id, at: selT.apply((r.lo + r.hi) / 2)))
+			}
+			select([], items: [page.id])
+			return
+		}
+		let items = selectedItems
+		select(doc.transform(selection, items: items, by: selT), items: items)
 	}
 
 	func deleteSelection() {
-		doc.delete(selection)
+		doc.delete(selection, items: selectedItems)
 		selection = []
+		selectedItems = []
 		selBuffers = []
 		changed()
 	}
@@ -429,9 +486,46 @@ final class InkView: UIView {
 		select(doc.recolor(selection, color))
 	}
 
+	/// The selected items when they are pages of one PDF: its group, layout, and whether the page
+	/// (one selected) sits in a row of its own.
+	var selectedPdf: (gid: String, layout: PdfLayout, alone: Bool)? {
+		let picked = doc.items.filter { selectedItems.contains($0.id) }
+		guard let p = picked.first?.pdf, picked.allSatisfy({ $0.pdf?.gid == p.gid }) else { return nil }
+		return (p.gid, p.layout, picked.count == 1 && (p.alone ?? false))
+	}
+
+	/// The selected PDF's layout (menu); the selection stays.
+	func layoutSelection(_ layout: PdfLayout) {
+		guard let pdf = selectedPdf else { return }
+		reselect { doc.setLayout(pdf.gid, layout) }
+	}
+
+	/// "Own row" of the one selected page (menu).
+	func toggleAloneSelection() {
+		guard selectedItems.count == 1, let pdf = selectedPdf else { return }
+		let page = selectedItems[0]
+		reselect { doc.setAlone(page, !pdf.alone) }
+	}
+
+	/// "Select whole PDF" (menu): all its pages and their strokes.
+	func selectWholePdf() {
+		guard let pdf = selectedPdf else { return }
+		select([], items: doc.pages(pdf.gid).map(\.id))
+	}
+
+	/// After a change of the selected items' layout: the same items, their strokes now, and the
+	/// loose strokes that are still there.
+	private func reselect(_ change: () -> Void) {
+		let items = selectedItems
+		let mine = Set(items)
+		let loose = selection.filter { id in !(doc.index(of: id).flatMap { doc.strokes[$0].on }.map { mine.contains($0) } ?? false) }
+		change()
+		select(loose.filter { doc.index(of: $0) != nil }, items: items.filter { id in doc.items.contains { $0.id == id } })
+	}
+
 	/// The selection on screen (nil without one).
 	func selectionFrame() -> SelectionFrame? {
-		guard !selection.isEmpty else { return nil }
+		guard hasSelection else { return nil }
 		let corners = [selBox.lo, SIMD2(selBox.hi.x, selBox.lo.y), selBox.hi, SIMD2(selBox.lo.x, selBox.hi.y)]
 		let quad = corners.map { camera.toScreen(selT.apply($0)) }
 		// the rotate handle sits 28 pt beyond the top edge's middle
@@ -441,7 +535,19 @@ final class InkView: UIView {
 		up = CGPoint(x: up.x / len, y: up.y / len)
 		return SelectionFrame(
 			quad: quad, scaleHandle: quad[2], rotateHandle: CGPoint(x: top.x + up.x * 28, y: top.y + up.y * 28),
-			dragging: drag != nil)
+			dragging: drag != nil, canRotate: selectedItems.isEmpty, drop: dropTarget())
+	}
+
+	/// While a lone page of a laid-out PDF is dragged: the rect of the page now in the slot it would
+	/// drop into, unless that is its own.
+	private func dropTarget() -> [CGPoint]? {
+		guard case .move = drag, let page = reorderPage, let gid = page.pdf?.gid else { return nil }
+		let r = doc.rect(page)
+		let pages = doc.pages(gid)
+		let slot = doc.slot(for: page.id, at: selT.apply((r.lo + r.hi) / 2))
+		guard slot < pages.count, pages[slot].id != page.id else { return nil }
+		let t = doc.rect(pages[slot])
+		return [t.lo, SIMD2(t.hi.x, t.lo.y), t.hi, SIMD2(t.lo.x, t.hi.y)].map(camera.toScreen)
 	}
 
 	/// Whether a touch at this screen point grabs the selection (the canvas keeps fingers from
@@ -451,7 +557,7 @@ final class InkView: UIView {
 	private func grab(_ p: CGPoint) -> Drag? {
 		guard let f = selectionFrame() else { return nil }
 		let q = camera.toDoc(p)
-		if hypot(p.x - f.rotateHandle.x, p.y - f.rotateHandle.y) < 22 {
+		if f.canRotate, hypot(p.x - f.rotateHandle.x, p.y - f.rotateHandle.y) < 22 {
 			let c = selT.apply((selBox.lo + selBox.hi) / 2)
 			return .rotate(centre: c, from: atan2(q.y - c.y, q.x - c.x))
 		}
@@ -461,6 +567,12 @@ final class InkView: UIView {
 		}
 		let quad = f.quad.map { SIMD2(Float($0.x), Float($0.y)) }
 		return InkGeometry.inside(SIMD2(Float(p.x), Float(p.y)), quad) ? .move(start: q) : nil
+	}
+
+	private func beginDrag(_ g: Drag) {
+		drag = g
+		dragStart = selT
+		onOverlay?()
 	}
 
 	private func dragTo(_ p: CGPoint) {
@@ -476,6 +588,24 @@ final class InkView: UIView {
 		}
 		requestFrame()
 		onOverlay?()
+	}
+
+	private func endDrag() {
+		drag = nil
+		bakeSelection()
+	}
+
+	/// The lasso lifted: strokes (and with `lassoObjects` items) inside it; a tap with
+	/// `lassoObjects` selects the item under it alone.
+	private func finishLasso() {
+		defer { lasso = [] }
+		guard let first = lasso.first else { return }
+		let b = lasso.reduce(InkBox(lo: first, hi: first)) { InkBox(lo: simd_min($0.lo, $1), hi: simd_max($0.hi, $1)) }
+		if lassoObjects, simd_reduce_max(b.hi - b.lo) * Float(camera.zoom) < 8 {
+			if let id = doc.item(at: first) { select([], items: [id]) }
+			return
+		}
+		select(doc.select(lasso: lasso), items: lassoObjects ? doc.selectItems(lasso: lasso) : [])
 	}
 
 	// MARK: eraser and lasso
@@ -608,10 +738,10 @@ final class InkView: UIView {
 		}
 	}
 
-	/// A generated PDF as a one-column grid at (40, 40): numbered A4 pages with a few lines of text
+	/// A generated PDF as a one-column grid at `origin`: numbered A4 pages with a few lines of text
 	/// in three sizes, so sharpness shows. Returns its group id.
 	@discardableResult
-	func placeDemoPdf(pages n: Int) -> String {
+	func placeDemoPdf(pages n: Int, at origin: SIMD2<Float> = SIMD2(40, 40)) -> String {
 		let size = CGSize(width: 595, height: 842)
 		let text = "The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs. "
 		let data = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: size)).pdfData { ctx in
@@ -629,15 +759,16 @@ final class InkView: UIView {
 			}
 		}
 		pages.addPdf("demo-pdf", data: data)
-		let gid = doc.placePdf(fileId: "demo-pdf", pages: PageCache.pageSizes(data) ?? [], at: SIMD2(40, 40))
+		let gid = doc.placePdf(fileId: "demo-pdf", pages: PageCache.pageSizes(data) ?? [], at: origin)
 		changed()
 		return gid
 	}
 
 	/// `-labPdfDemo`: a 20-page PDF in a column (shown at 30 %) and a stroke on page 2; after 1 s
-	/// 400 % on page 1, and how long until its sharp part is drawn.
+	/// 400 % on page 1, and how long until its sharp part is drawn; then the page steps
+	/// (`pageDemo`). The PDF lies at x 300, so there is room for a note left of it.
 	func pdfDemo(show: @escaping (Camera) -> Void) {
-		let all = doc.pages(placeDemoPdf(pages: 20))
+		let all = doc.pages(placeDemoPdf(pages: 20, at: SIMD2(300, 40)))
 		guard all.count > 1 else { return }
 		let p2 = doc.rect(all[1])
 		add([(0..<200).map { i in
@@ -664,6 +795,82 @@ final class InkView: UIView {
 				}
 				print("LAB pdf demo: page 1 not sharp after 3 s")
 			}
+			DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { [weak self] in self?.pageDemo(all.map(\.id), show: show) }
+		}
+	}
+
+	/// The page steps of `-labPdfDemo`, through the same paths as touches, 2.5 s apart (for
+	/// screenshots; each prints a "LAB pdf step" line): a blue note beside page 3, left of it; page 3
+	/// tapped with the lasso and dragged onto page 1 (a pause a third of the way); two columns and "Own row" on
+	/// page 2; "Notes beside" off, and page 3 dragged onto page 4.
+	private func pageDemo(_ ids: [String], show: @escaping (Camera) -> Void) {
+		let blue: [Float] = [0.1, 0.25, 0.75, 1]
+		func rect(_ id: String) -> InkBox { doc.rect(doc.items.first { $0.id == id }!) }
+		func centre(_ id: String) -> SIMD2<Float> { (rect(id).lo + rect(id).hi) / 2 }
+		func name(_ id: String?) -> String { id.map { "p\((Int($0.split(separator: ".").last ?? "") ?? 0) + 1)" } ?? "nothing" }
+		func tap(_ id: String) {
+			lasso = [centre(id)]
+			finishLasso()
+		}
+		func describe(_ step: String) {
+			let note = doc.strokes.filter { $0.color == blue }
+			let box = doc.box(note.map(\.id)).map { "(\(Int($0.lo.x)), \(Int($0.lo.y)))" } ?? "-"
+			let slots = doc.pages(doc.items[0].pdf!.gid).prefix(5).map { name($0.id) + ($0.pdf?.alone == true ? " (own row)" : "") }
+			let r3 = rect(ids[2])
+			print(
+				"LAB pdf step \(step): slots \(slots.joined(separator: ", ")); note on \(Set(note.map { name($0.on) }).sorted()) at \(box), "
+					+ "page 3 at (\(Int(r3.lo.x)), \(Int(r3.lo.y))); selected \(selectedItems.map(name)) + \(selection.count) strokes")
+		}
+		func drag(_ from: SIMD2<Float>, _ to: SIMD2<Float>, _ u: Float) {
+			dragTo(camera.toScreen(from + (to - from) * u))
+		}
+		Task { @MainActor [weak self] in
+			guard let self else { return }
+			func pause() async { try? await Task.sleep(for: .milliseconds(2500)) }
+			show(Camera(zoom: 0.22, translate: SIMD2(10, 10)))
+			// 1: three lines of writing left of page 3
+			let r3 = rect(ids[2])
+			for k in 0..<3 {
+				let y = r3.lo.y + 120 + Float(k) * 60
+				self.doc.add(InkCoding.quantized((0..<120).map { i in
+					let u = Float(i) / 119
+					return InkSample(p: SIMD2(r3.lo.x - 250 + u * 210, y + sin(u * 18) * 12), force: 0.5, t: Double(i) / 240)
+				}), color: blue)
+			}
+			self.changed()
+			describe("1 (note beside page 3)")
+			await pause()
+			// 2: page 3 alone, dragged onto page 1
+			tap(ids[2])
+			let (from, to) = (centre(ids[2]), centre(ids[0]))
+			guard let g = self.grab(self.camera.toScreen(from)) else { return print("LAB pdf step 2: page 3 not grabbed") }
+			self.beginDrag(g)
+			for k in 1...7 { drag(from, to, Float(k) / 20) }
+			describe("2a (page 3 dragged a third of the way)")
+			await pause()
+			for k in 8...20 { drag(from, to, Float(k) / 20) }
+			self.endDrag()
+			describe("2 (page 3 reordered to slot 0)")
+			await pause()
+			// 3: two columns, then "Own row" on page 2
+			guard var l = self.selectedPdf?.layout else { return print("LAB pdf step 3: no PDF selected") }
+			(l.cols, l.rows) = (2, nil)
+			self.layoutSelection(l)
+			tap(ids[1])
+			self.toggleAloneSelection()
+			describe("3 (2 columns, page 2 in its own row)")
+			await pause()
+			// 4: "Notes beside" off, page 3 dragged onto page 4
+			guard var m = self.selectedPdf?.layout else { return print("LAB pdf step 4: no PDF selected") }
+			m.beside = false
+			self.layoutSelection(m)
+			tap(ids[2])
+			let (a, b) = (centre(ids[2]), centre(ids[3]))
+			guard let h = self.grab(self.camera.toScreen(a)) else { return print("LAB pdf step 4: page 3 not grabbed") }
+			self.beginDrag(h)
+			for k in 1...10 { drag(a, b, Float(k) / 10) }
+			self.endDrag()
+			describe("4 (beside off, page 3 reordered onto page 4)")
 		}
 	}
 
@@ -774,14 +981,12 @@ final class InkView: UIView {
 		if let g = grab(at) {
 			active = touch
 			mode = .drag
-			drag = g
-			dragStart = selT
-			onOverlay?()
+			beginDrag(g)
 			return
 		}
 		guard accepts(touch) else {
 			// a finger tap (not a pan) ends the selection
-			if !selection.isEmpty {
+			if hasSelection {
 				active = touch
 				mode = .tap
 			}
@@ -868,11 +1073,9 @@ final class InkView: UIView {
 			eraserAt = nil
 			lastErase = nil
 		case .lasso:
-			if !cancelled { select(doc.select(lasso: lasso)) }
-			lasso = []
+			if cancelled { lasso = [] } else { finishLasso() }
 		case .drag:
-			drag = nil
-			bakeSelection()
+			endDrag()
 		case .tap:
 			if !cancelled { deselect() }
 		case .draw:
@@ -1217,12 +1420,17 @@ final class InkView: UIView {
 
 	/// The items on screen in array order: a page white, then what the cache has of it (its base
 	/// texture, maybe a sharper part on top). Drawn right after the paper, in the frame's first pass.
+	/// Selected items are drawn with `selT` (no rotation: items only move and scale).
 	private func drawItems(_ e: MTLRenderCommandEncoder, _ base: Uniforms, _ view: InkBox) {
 		guard !doc.items.isEmpty else { return }
 		pages.beginFrame()
-		var u = base
+		var plain = base
+		var moved = base
+		moved.m = SIMD4(selT.a, selT.b, selT.c, selT.d)
+		moved.mt = SIMD2(selT.tx, selT.ty)
+		let selected = Set(selectedItems)
+		var current: Bool?
 		e.setRenderPipelineState(itemPipeline)
-		e.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
 		e.setFragmentSamplerState(sampler, index: 0)
 		let pxPerPt = Float(camera.zoom * scale)
 		func quad(_ t: MTLTexture, _ r: InkBox) {
@@ -1233,9 +1441,20 @@ final class InkView: UIView {
 		}
 		for item in doc.items {
 			let r = doc.rect(item)
-			guard r.intersects(view) else { continue }
+			let sel = selected.contains(item.id)
+			let shown = sel ? InkBox(lo: simd_min(selT.apply(r.lo), selT.apply(r.hi)), hi: simd_max(selT.apply(r.lo), selT.apply(r.hi))) : r
+			guard shown.intersects(view) else { continue }
+			if current != sel {
+				current = sel
+				if sel {
+					e.setVertexBytes(&moved, length: MemoryLayout<Uniforms>.stride, index: 1)
+				} else {
+					e.setVertexBytes(&plain, length: MemoryLayout<Uniforms>.stride, index: 1)
+				}
+			}
 			if case .pdf = item.content { quad(white, r) }
-			for (t, rect) in pages.layers(for: item, pxPerPt: pxPerPt, visible: view) { quad(t, rect) }
+			let px = sel ? pxPerPt * selT.scale : pxPerPt
+			for (t, rect) in pages.layers(for: item, pxPerPt: px, visible: view) { quad(t, rect) }
 		}
 	}
 

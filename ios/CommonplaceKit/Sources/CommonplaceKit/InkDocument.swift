@@ -110,7 +110,7 @@ public struct InkBox: Equatable, Sendable {
 
 extension InkItem {
 	/// The placement, if the item is a PDF page (setting it changes only a PDF page's placement).
-	var pdf: PdfPlacement? {
+	public internal(set) var pdf: PdfPlacement? {
 		get {
 			if case .pdf(_, let p) = content { return p }
 			return nil

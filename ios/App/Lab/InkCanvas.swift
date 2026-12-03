@@ -4,6 +4,7 @@
 // camera, and the touches its gestures don't take (the Pencil, a finger on the selection, one
 // finger with "Fingers draw") go on to the ink view. Between the two lies the overlay (lasso,
 // selection frame with its handles, eraser circle); the selection's menu lies on top.
+import CommonplaceKit
 import UIKit
 
 final class InkCanvas: UIView, UIScrollViewDelegate, UIPencilInteractionDelegate {
@@ -60,6 +61,10 @@ final class InkCanvas: UIView, UIScrollViewDelegate, UIPencilInteractionDelegate
 		menu.onDelete = { [ink] in ink.deleteSelection() }
 		menu.onDuplicate = { [ink] in ink.duplicateSelection() }
 		menu.onColor = { [ink] c in ink.recolorSelection(c) }
+		menu.onLayout = { [ink] l in ink.layoutSelection(l) }
+		menu.onAlone = { [ink] in ink.toggleAloneSelection() }
+		menu.onWholePdf = { [ink] in ink.selectWholePdf() }
+		menu.state = { [ink] in (ink.selectedPdf, ink.selectedItems.count) }
 		ink.onOverlay = { [weak self] in self?.refreshOverlay() }
 		let pencil = UIPencilInteraction()
 		pencil.delegate = self
@@ -117,11 +122,12 @@ final class InkCanvas: UIView, UIScrollViewDelegate, UIPencilInteractionDelegate
 			menu.isHidden = true
 			return
 		}
+		menu.show(items: !ink.selectedItems.isEmpty, pdf: ink.selectedPdf != nil)
 		let top = frame.quad.map(\.y).min() ?? 0
 		let midX = frame.quad.map(\.x).reduce(0, +) / 4
 		let size = menu.intrinsicContentSize
 		// above the rotate handle, or below the selection when there is no room
-		var y = min(top, frame.rotateHandle.y) - size.height - 14
+		var y = (frame.canRotate ? min(top, frame.rotateHandle.y) : top) - size.height - 14
 		if y < 8 { y = (frame.quad.map(\.y).max() ?? 0) + 14 }
 		menu.frame = CGRect(
 			x: min(max(midX - size.width / 2, 8), max(bounds.width - size.width - 8, 8)), y: y, width: size.width, height: size.height)
@@ -158,17 +164,19 @@ private final class PencilScroll: UIScrollView {
 	override func touchesEstimatedPropertiesUpdated(_ touches: Set<UITouch>) { ink?.touchesEstimatedPropertiesUpdated(touches) }
 }
 
-/// Lasso path, selection frame and handles, eraser circle (screen points).
+/// Lasso path, selection frame and handles, where a dragged page drops, eraser circle (screen
+/// points).
 private final class OverlayView: UIView {
 	private let lasso = CAShapeLayer()
 	private let frameLayer = CAShapeLayer()
 	private let handles = CAShapeLayer()
+	private let drop = CAShapeLayer()
 	private let eraser = CAShapeLayer()
 	private let accent = UIColor.systemBlue.cgColor
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
-		for l in [lasso, frameLayer, handles, eraser] {
+		for l in [drop, lasso, frameLayer, handles, eraser] {
 			l.fillColor = nil
 			l.lineWidth = 1.5
 			layer.addSublayer(l)
@@ -180,6 +188,9 @@ private final class OverlayView: UIView {
 		frameLayer.lineDashPattern = [6, 4]
 		handles.strokeColor = accent
 		handles.fillColor = UIColor.white.cgColor
+		drop.strokeColor = accent
+		drop.lineWidth = 3
+		drop.fillColor = UIColor.systemBlue.withAlphaComponent(0.12).cgColor
 		eraser.strokeColor = UIColor.gray.cgColor
 		eraser.fillColor = UIColor.gray.withAlphaComponent(0.08).cgColor
 	}
@@ -193,15 +204,19 @@ private final class OverlayView: UIView {
 		if let s = selection {
 			frameLayer.path = polygon(s.quad, close: true)
 			let h = UIBezierPath()
-			let top = CGPoint(x: (s.quad[0].x + s.quad[1].x) / 2, y: (s.quad[0].y + s.quad[1].y) / 2)
-			h.move(to: top)
-			h.addLine(to: s.rotateHandle)
-			h.append(UIBezierPath(ovalIn: CGRect(x: s.rotateHandle.x - 7, y: s.rotateHandle.y - 7, width: 14, height: 14)))
+			if s.canRotate {
+				let top = CGPoint(x: (s.quad[0].x + s.quad[1].x) / 2, y: (s.quad[0].y + s.quad[1].y) / 2)
+				h.move(to: top)
+				h.addLine(to: s.rotateHandle)
+				h.append(UIBezierPath(ovalIn: CGRect(x: s.rotateHandle.x - 7, y: s.rotateHandle.y - 7, width: 14, height: 14)))
+			}
 			h.append(UIBezierPath(ovalIn: CGRect(x: s.scaleHandle.x - 7, y: s.scaleHandle.y - 7, width: 14, height: 14)))
 			handles.path = h.cgPath
+			drop.path = s.drop.map { polygon($0, close: true) }
 		} else {
 			frameLayer.path = nil
 			handles.path = nil
+			drop.path = nil
 		}
 		if let (c, r) = at {
 			eraser.path = UIBezierPath(ovalIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)).cgPath
@@ -220,12 +235,21 @@ private final class OverlayView: UIView {
 	}
 }
 
-/// Delete · Duplicate · Colour, above the selection.
+/// Delete · Duplicate · Colour, above the selection; with items only Delete, and for a PDF's
+/// pages a Layout menu.
 private final class SelectionMenu: UIView {
 	var onDelete: (() -> Void)?
 	var onDuplicate: (() -> Void)?
 	var onColor: (([Float]) -> Void)?
+	var onLayout: ((PdfLayout) -> Void)?
+	var onAlone: (() -> Void)?
+	var onWholePdf: (() -> Void)?
+	/// The selected PDF and how many items are selected, read when the Layout menu opens.
+	var state: (() -> (pdf: (gid: String, layout: PdfLayout, alone: Bool)?, items: Int))?
 	private let stack = UIStackView()
+	private var duplicate: UIButton!
+	private var colour: UIButton!
+	private var layout: UIButton!
 
 	static let colors: [(String, [Float])] = [
 		("Black", [0.08, 0.08, 0.1, 1]), ("Blue", [0.1, 0.25, 0.75, 1]), ("Red", [0.8, 0.15, 0.15, 1]),
@@ -251,8 +275,9 @@ private final class SelectionMenu: UIView {
 			stack.bottomAnchor.constraint(equalTo: bottomAnchor),
 		])
 		stack.addArrangedSubview(button("Delete", "trash") { [weak self] in self?.onDelete?() })
-		stack.addArrangedSubview(button("Duplicate", "plus.square.on.square") { [weak self] in self?.onDuplicate?() })
-		let colour = button("Colour", "paintpalette") {}
+		duplicate = button("Duplicate", "plus.square.on.square") { [weak self] in self?.onDuplicate?() }
+		stack.addArrangedSubview(duplicate)
+		colour = button("Colour", "paintpalette") {}
 		colour.menu = UIMenu(children: Self.colors.map { name, c in
 			UIAction(title: name, image: UIImage(systemName: "circle.fill")?.withTintColor(
 				UIColor(red: CGFloat(c[0]), green: CGFloat(c[1]), blue: CGFloat(c[2]), alpha: 1), renderingMode: .alwaysOriginal)
@@ -260,9 +285,82 @@ private final class SelectionMenu: UIView {
 		})
 		colour.showsMenuAsPrimaryAction = true
 		stack.addArrangedSubview(colour)
+		layout = button("Layout", "square.grid.2x2") {}
+		// built when it opens, from the layout of that moment
+		layout.menu = UIMenu(children: [
+			UIDeferredMenuElement.uncached { [weak self] done in done(self?.layoutMenu() ?? []) }
+		])
+		layout.showsMenuAsPrimaryAction = true
+		stack.addArrangedSubview(layout)
 	}
 
 	required init?(coder: NSCoder) { fatalError() }
+
+	/// Duplicate and Colour only for ink alone; Layout for a PDF's pages.
+	func show(items: Bool, pdf: Bool) {
+		if duplicate.isHidden != items { duplicate.isHidden = items }
+		if colour.isHidden != items { colour.isHidden = items }
+		if layout.isHidden == pdf { layout.isHidden = !pdf }
+	}
+
+	/// Grid / Free; for a grid Columns, Rows, Gutter, Scale, "Own row" (one page selected, more
+	/// than one in a row), "Notes beside pages move along"; "Select whole PDF".
+	private func layoutMenu() -> [UIMenuElement] {
+		guard let (pdf, count) = state?(), let pdf else { return [] }
+		let l = pdf.layout
+		let free = l.layout == .free
+		// the layout as a grid (old column, row and spread layouts become the same grid).
+		var grid = l
+		switch l.layout {
+		case .column: (grid.cols, grid.rows) = (1, nil)
+		case .row: (grid.cols, grid.rows) = (nil, 1)
+		case .spread: (grid.cols, grid.rows) = (2, nil)
+		case .grid, .free: if grid.cols == nil && grid.rows == nil { grid.cols = 1 }
+		}
+		grid.layout = .grid
+		grid.coverAlone = false
+		func pick(_ title: String, _ on: Bool, _ edit: (inout PdfLayout) -> Void) -> UIAction {
+			var new = grid
+			edit(&new)
+			return UIAction(title: title, state: on ? .on : .off) { [weak self] _ in self?.onLayout?(new) }
+		}
+		var loose = l
+		loose.layout = .free
+		var out: [UIMenuElement] = [
+			UIMenu(options: .displayInline, children: [
+				pick("Grid", !free) { _ in },
+				UIAction(title: "Free", state: free ? .on : .off) { [weak self] _ in self?.onLayout?(loose) },
+			])
+		]
+		if !free {
+			let isGrid = l.layout == .grid || l.layout == .column || l.layout == .row
+			out.append(UIMenu(title: "Columns", children: (1...4).map { (n: Int) in
+				pick("\(n)", isGrid && grid.cols == n) { ($0.cols, $0.rows) = (n, nil) }
+			}))
+			out.append(UIMenu(title: "Rows", children: (1...2).map { (n: Int) in
+				pick("\(n)", isGrid && grid.rows == n) { ($0.cols, $0.rows) = (nil, n) }
+			}))
+			out.append(UIMenu(title: "Gutter", children: [0.0, 12, 24, 48].map { g in
+				pick("\(Int(g)) pt", l.gap == g) { $0.gap = g }
+			}))
+			out.append(UIMenu(title: "Scale", children: [0.5, 0.75, 1, 1.5].map { s in
+				pick("\(Int(s * 100)) %", abs(l.scale - s) < 1e-6) { $0.scale = s }
+			}))
+			var toggles: [UIMenuElement] = []
+			if count == 1, l.layout == .grid, (l.cols ?? l.rows ?? 1) > 1 {
+				toggles.append(UIAction(title: "Own row", state: pdf.alone ? .on : .off) { [weak self] _ in self?.onAlone?() })
+			}
+			var beside = l
+			beside.beside = l.besideOn ? false : nil
+			toggles.append(
+				UIAction(title: "Notes beside pages move along", state: l.besideOn ? .on : .off) { [weak self] _ in
+					self?.onLayout?(beside)
+				})
+			out.append(UIMenu(options: .displayInline, children: toggles))
+		}
+		out.append(UIAction(title: "Select whole PDF", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in self?.onWholePdf?() })
+		return out
+	}
 
 	override var intrinsicContentSize: CGSize {
 		let s = stack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
