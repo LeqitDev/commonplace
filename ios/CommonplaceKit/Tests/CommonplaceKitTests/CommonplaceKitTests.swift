@@ -725,3 +725,118 @@ fileprivate extension InkItem {
 	doc.undo()
 	#expect(doc.items.map(\.id) == [b, a] && doc.strokes.count == 2)
 }
+
+@Test func leavingAndEnteringFreeDecidesTheInksPageAgain() {
+	// grid (beside off) → free (beside on) → grid (beside on) adopts ink written beside a page
+	let doc = InkDocument(settings: plainPen())
+	let gid = doc.placePdf(fileId: "f", pages: Array(repeating: (100, 140), count: 2), at: .zero)
+	var l = doc.pages(gid)[0].pdfLayout!
+	l.beside = false
+	doc.setLayout(gid, l)
+	doc.add(row(5, at: SIMD2(300, 200)), color: [0, 0, 0, 1])  // beside page 1
+	#expect(doc.strokes[0].on == nil)
+	var free = l
+	free.layout = .free
+	free.beside = nil
+	doc.setLayout(gid, free)
+	var grid = free
+	grid.layout = .grid
+	doc.setLayout(gid, grid)
+	#expect(doc.strokes[0].on == "\(gid).1")
+	// grid (beside on) → free releases ink that only lay in a band and keeps ink on a page
+	let g = InkDocument(settings: plainPen())
+	let gid2 = g.placePdf(fileId: "f", pages: Array(repeating: (100, 140), count: 2), at: .zero)
+	g.add(row(5, at: SIMD2(300, 200)), color: [0, 0, 0, 1])
+	g.add(row(5, at: SIMD2(10, 20)), color: [0, 0, 0, 1])
+	#expect(g.strokes.map(\.on) == ["\(gid2).1", "\(gid2).0"])
+	var f2 = g.pages(gid2)[0].pdfLayout!
+	f2.layout = .free
+	g.setLayout(gid2, f2)
+	#expect(g.strokes.map(\.on) == [nil, "\(gid2).0"])
+}
+
+// MARK: insert space
+
+@Test func insertSpaceMovesEverythingBelowAcrossTheWholeWidth() {
+	let doc = InkDocument(settings: plainPen())
+	let above = doc.add(row(5, at: SIMD2(-5000, 10)), color: [0, 0, 0, 1])
+	let below = doc.add(row(5, at: SIMD2(9000, 300)), color: [0, 0, 0, 1])
+	#expect(doc.insertSpace(at: SIMD2(0, 100), by: 50, .down) == 50)
+	#expect(doc.index(of: above) != nil)
+	#expect(abs(doc.box(doc.strokes[1].id).lo.y - (300 - 1 + 50)) < 2 && doc.strokes[1].id != below)
+}
+
+@Test func insertSpaceInsideAGridBecomesThatPagesSpace() {
+	let doc = InkDocument(settings: plainPen())
+	let gid = doc.placePdf(fileId: "f", pages: Array(repeating: (100, 140), count: 3), at: .zero)
+	doc.insertSpace(at: SIMD2(10, 150), by: 80, .down)  // in the gutter after page 0
+	#expect(doc.pages(gid).map(\.y) == [0, 164 + 80, 328 + 80] as [Double])
+	if case .pdf(_, let p) = doc.pages(gid)[0].content { #expect(p.space == 80) }
+}
+
+@Test func pullingUpStopsAtContentAndAtZeroSpace() {
+	let doc = InkDocument(settings: plainPen())
+	doc.add(row(5, at: SIMD2(0, 200)), color: [0, 0, 0, 1])
+	#expect(doc.insertSpace(at: SIMD2(0, 100), by: -500, .down) > -100)  // stops at the stroke (top ≈ 199)
+	let g = InkDocument(settings: plainPen())
+	let gid = g.placePdf(fileId: "f", pages: Array(repeating: (100, 140), count: 2), at: .zero)
+	g.insertSpace(at: SIMD2(10, 150), by: 30, .down)
+	#expect(g.insertSpace(at: SIMD2(10, 150), by: -100, .down) == -30)
+	if case .pdf(_, let p) = g.pages(gid)[0].content { #expect((p.space ?? 0) == 0) }
+}
+
+@Test func rowsGridIsOneBlockForDownwardSpace() {
+	let doc = InkDocument(settings: plainPen())
+	let gid = doc.placePdf(fileId: "f", pages: Array(repeating: (100, 140), count: 2), at: .zero)
+	var l = PdfLayout.grid(); l.cols = nil; l.rows = 1
+	doc.setLayout(gid, l)
+	doc.insertSpace(at: SIMD2(10, 50), by: 40, .down)
+	#expect(doc.pages(gid).map(\.y) == [0, 0])
+}
+
+@Test func insertSpaceMovesItemsAndWholeGridsWithTheirInkInOneStep() {
+	let doc = InkDocument(settings: plainPen())
+	let img = doc.placeImage(fileId: "i", w: 50, h: 50, at: SIMD2(0, 200))
+	let gid = doc.placePdf(fileId: "f", pages: Array(repeating: (100, 140), count: 2), at: SIMD2(300, 300))
+	let onImg = doc.add(row(5, at: SIMD2(10, 210)), color: [0, 0, 0, 1])
+	let onPage = doc.add(row(5, at: SIMD2(310, 320)), color: [0, 0, 0, 1])
+	let crossing = doc.add((0..<10).map { InkSample(p: SIMD2(600, 140 + Float($0) * 3), force: 0.5, t: Double($0) / 240) }, color: [0, 0, 0, 1])
+	#expect(doc.strokes.map(\.on) == [img, "\(gid).0", nil])
+	let tops = [doc.box(onImg).lo.y, doc.box(onPage).lo.y]
+	let (items, strokes) = (doc.items, doc.strokes)
+	#expect(doc.insertSpace(at: SIMD2(0, 150), by: 40, .down) == 40)
+	#expect(doc.rect(doc.items[0]).lo == SIMD2(0, 240) && doc.pages(gid).map(\.y) == [340, 504])
+	#expect(abs(doc.box(doc.strokes[0].id).lo.y - (tops[0] + 40)) < 0.01)  // once, with the image
+	#expect(abs(doc.box(doc.strokes[1].id).lo.y - (tops[1] + 40)) < 0.01)
+	#expect(doc.strokes[2].id == crossing)  // crosses the line: stays
+	doc.undo()
+	#expect(doc.items == items && doc.strokes == strokes)
+}
+
+@Test func insertSpaceToTheRightIsTheTranspose() {
+	let doc = InkDocument(settings: plainPen())
+	let gid = doc.placePdf(fileId: "f", pages: Array(repeating: (100, 140), count: 2), at: .zero)
+	doc.insertSpace(at: SIMD2(50, 0), by: 30, .right)  // through a columns grid across its flow: one block
+	#expect(doc.pages(gid).map(\.x) == [0, 0])
+	doc.insertSpace(at: SIMD2(-10, 0), by: 30, .right)  // left of it: it moves
+	#expect(doc.pages(gid).map(\.x) == [30, 30])
+	var l = PdfLayout.grid(); l.cols = nil; l.rows = 1
+	doc.setLayout(gid, l)  // pages at x 30, 154
+	doc.insertSpace(at: SIMD2(150, 10), by: 20, .right)  // in the gutter after page 0
+	#expect(doc.pages(gid).map(\.x) == [30, 174])
+}
+
+@Test func insertSpaceInAMultiColumnRowGoesToThePageInTheColumn() {
+	let doc = InkDocument(settings: plainPen())
+	let gid = doc.placePdf(fileId: "f", pages: Array(repeating: (100, 140), count: 3), at: .zero)
+	doc.setLayout(gid, .grid(cols: 2))  // p0 p1 / p2
+	func spaces() -> [Double?] {
+		doc.pages(gid).map { if case .pdf(_, let p) = $0.content { return p.space } else { return nil } }
+	}
+	doc.insertSpace(at: SIMD2(200, 150), by: 10, .down)  // column 1: p1
+	#expect(spaces() == [nil, 10, nil])
+	doc.insertSpace(at: SIMD2(900, 150), by: 10, .down)  // beyond the grid: the row's first page, the room exactly 10
+	#expect(spaces() == [20, 10, nil] && doc.pages(gid).map(\.y) == [0, 0, 184])
+	#expect(doc.insertSpace(at: SIMD2(10, 150), by: -15, .down) == -15)  // each page of the row loses 15
+	#expect(spaces() == [5, nil, nil] && doc.pages(gid).map(\.y) == [0, 0, 169])
+}

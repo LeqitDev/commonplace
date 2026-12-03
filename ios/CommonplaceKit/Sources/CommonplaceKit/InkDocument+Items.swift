@@ -4,6 +4,9 @@
 // from the page's old rect to its new one, and strokes of pages that didn't move keep their ids.
 import Foundation
 
+/// Where `insertSpace` makes room: `.down` below a horizontal line, `.right` right of a vertical one.
+public enum SpaceAxis: Sendable { case down, right }
+
 extension InkDocument {
 	// MARK: placing
 
@@ -34,16 +37,17 @@ extension InkDocument {
 
 	// MARK: a PDF's layout
 
-	/// Grid → free keeps the positions, → grid lays the pages out again. Switching `beside` (in a
-	/// laid-out PDF) decides again which page the strokes of the PDF's pages and of its bands
-	/// belong to.
+	/// Grid → free keeps the positions, → grid lays the pages out again. When the pages' regions
+	/// change (to or from free, or `beside` switched in a laid-out PDF), it decides again which page
+	/// the strokes of the PDF's pages and of its bands belong to: free pages own only their rect.
 	public func setLayout(_ gid: String, _ layout: PdfLayout) {
 		guard let was = pages(gid).first?.pdf?.layout, was != layout else { return }
+		let (wasFree, isFree) = (was.layout == .free, layout.layout == .free)
 		change {
 			relayout(gid) { pages, _ in
 				for i in pages.indices { pages[i].pdf?.layout = layout }
 			}
-			if layout.layout != .free && was.besideOn != layout.besideOn { reown(gid) }
+			if wasFree != isFree || (!isFree && was.besideOn != layout.besideOn) { reown(gid) }
 		}
 	}
 
@@ -146,6 +150,108 @@ extension InkDocument {
 			for gid in gids { relayout(gid) { pages, _ in pages.removeAll { gone.contains($0.id) } } }
 			items.removeAll { gone.contains($0.id) }
 		}
+	}
+
+	// MARK: insert space
+
+	/// Makes room at a line (`.down`: the horizontal line at `p.y`, room below it; `.right`: the
+	/// vertical line at `p.x`, room right of it; the rules below are for `.down`, `.right` is the
+	/// transpose), across the whole canvas, as one undo step. Returns the distance applied.
+	/// - A grid PDF laid out in columns that the line passes through (from its top to the bottom of
+	///   its last cell) takes the room as `space` of the page in the row holding the line (its gutter
+	///   and space count to it) and in the column holding `p.x`, else the row's first page, so that
+	///   the row grows by exactly `d`; then it is laid out again and its pages' ink follows.
+	/// - Any other laid-out PDF the line passes through (rows, or an old layout) is one block that stays.
+	/// - Every other item whose top is at or below the line moves by `d` (a laid-out PDF as a whole),
+	///   with its ink; so does every stroke that belongs to no item, by its box's top.
+	/// - Pulling up (`d < 0`) stops at the nearest stroke or item top below the line (moving or not)
+	///   and at the extra space of a grid row it takes room from; each page of that row loses up to
+	///   `|d|`, never going below 0. The ink's pages stay as they are.
+	@discardableResult
+	public func insertSpace(at p: SIMD2<Float>, by d: Float, _ axis: SpaceAxis) -> Float {
+		guard d != 0 else { return 0 }
+		let down = axis == .down
+		func along(_ q: SIMD2<Float>) -> Float { down ? q.y : q.x }
+		func across(_ q: SIMD2<Float>) -> Float { down ? q.x : q.y }
+		let line = along(p)
+		// laid-out PDFs: a row that grows, a block that stays, or moved whole
+		var grow: [(gid: String, row: [Int], page: Int, extra: Double, scale: Double)] = []
+		var whole: [String] = []
+		var grouped: Set<String> = []
+		for item in items {
+			guard let pl = item.pdf, pl.layout.layout != .free, !grouped.contains(item.id) else { continue }
+			let rs = regions(pl.gid)
+			guard !rs.isEmpty else { continue }
+			grouped.formUnion(rs.map(\.id))
+			var (top, bottom) = (Float.infinity, -Float.infinity)
+			for r in rs {
+				top = min(top, along(r.cell.lo))
+				bottom = max(bottom, along(r.cell.hi))
+			}
+			if top >= line {
+				whole.append(pl.gid)
+				continue
+			}
+			// above the line, or across its flow (one block)
+			guard line < bottom, pl.layout.layout == .grid, rs[0].transposed != down else { continue }
+			guard let hit = rs.indices.first(where: { along(rs[$0].cell.lo) <= line && line < along(rs[$0].cell.hi) }) else { continue }
+			var (a, b) = (hit, hit)
+			while !rs[a].first { a -= 1 }
+			while !rs[b].last { b += 1 }
+			let page = (a...b).first { across(rs[$0].cell.lo) <= across(p) && across(p) <= across(rs[$0].cell.hi) } ?? a
+			let pages = pages(pl.gid)
+			let extra = (a...b).map { pages[$0].pdf?.space ?? 0 }.max() ?? 0
+			grow.append((pl.gid, Array(a...b), page, extra, pl.layout.scale))
+		}
+		let free = Set(items.filter { !grouped.contains($0.id) && along(rect($0).lo) >= line }.map(\.id))
+		let owners = Set(items.map(\.id))
+		var loose: [Int] = []
+		var limit = -Float.infinity  // how far up nothing below the line is crossed
+		for st in strokes {
+			let top = along(box(of: st).lo)
+			guard top >= line else { continue }
+			limit = max(limit, line - top)
+			if !(st.on.map { owners.contains($0) } ?? false) { loose.append(st.id) }
+		}
+		var d = d
+		if d < 0 {
+			for item in items {
+				let top = along(rect(item).lo)
+				if top >= line { limit = max(limit, line - top) }
+			}
+			for g in grow { limit = max(limit, -Float(g.extra * g.scale)) }
+			d = max(d, min(limit, 0))
+			guard d != 0 else { return 0 }
+		}
+		guard !(grow.isEmpty && whole.isEmpty && free.isEmpty && loose.isEmpty) else { return d }
+		let shift = down ? SIMD2<Double>(0, Double(d)) : SIMD2(Double(d), 0)
+		let m = Affine.translate(down ? SIMD2(0, d) : SIMD2(d, 0))
+		change {
+			for g in grow {
+				let by = Double(d) / g.scale  // natural pt
+				relayout(g.gid) { pages, _ in
+					if by > 0 {
+						pages[g.page].pdf?.space = g.extra + by
+					} else {
+						for i in g.row {
+							let v = (pages[i].pdf?.space ?? 0) + by
+							pages[i].pdf?.space = v > 1e-6 ? v : nil
+						}
+					}
+				}
+			}
+			for gid in whole { relayout(gid) { _, origin in origin += shift } }
+			var moves: [String: Affine] = [:]
+			for i in items.indices where free.contains(items[i].id) {
+				let old = items[i]
+				items[i].x += shift.x
+				items[i].y += shift.y
+				if let f = Self.fit(old, items[i]) { moves[old.id] = f }
+			}
+			_ = follow(moves)
+			_ = move(Dictionary(uniqueKeysWithValues: loose.map { ($0, m) }))
+		}
+		return d
 	}
 
 	// MARK: hit tests
@@ -270,18 +376,26 @@ extension InkDocument {
 		return out
 	}
 
-	/// Decides again which page the strokes of a PDF's pages and of its bands (as with `beside`)
-	/// belong to; those whose page changes get new ids (inside `change`).
+	/// Decides again which page the strokes of a PDF's pages and of its bands (as with `beside`, for
+	/// a laid-out PDF) belong to; those whose page changes get new ids (inside `change`).
 	private func reown(_ gid: String) {
-		let own = Set(pages(gid).map(\.id))
+		let pages = pages(gid)
+		let own = Set(pages.map(\.id))
 		let all = gridRegions()
-		let wide = regions(gid, beside: true)
+		let wide = pages.first?.pdf?.layout.layout == .free ? [] : regions(gid, beside: true)
 		for i in strokes.indices {
 			let st = strokes[i]
+			let mine = st.on.map { own.contains($0) } ?? false
+			// by the cached box first: most strokes lie far from the PDF
+			if !mine {
+				let bb = box(of: st)
+				guard wide.contains(where: { $0.reaches(bb) }) else { continue }
+			}
 			let pts = shape(of: st).map(\.p)
-			let bb = bounds(pts)
-			guard (st.on.map { own.contains($0) } ?? false) || wide.contains(where: { $0.reaches(bb) && pts.contains(where: $0.holds) })
-			else { continue }
+			if !mine {
+				let bb = bounds(pts)
+				guard wide.contains(where: { $0.reaches(bb) && pts.contains(where: $0.holds) }) else { continue }
+			}
 			let on = owner(of: pts, regions: all)
 			guard on != st.on else { continue }
 			let new = DocStroke(id: newId(), samples: st.samples, t: st.t, color: st.color, z: st.z, on: on)

@@ -246,12 +246,29 @@ public final class InkDocument {
 
 	public func box(_ id: Int) -> InkBox {
 		if let b = boxes[id] { return b }
-		var b = InkBox(lo: SIMD2(repeating: .infinity), hi: SIMD2(repeating: -.infinity))
-		for p in shape(id) {
-			b.lo = pointwiseMin(b.lo, p.p - p.r)
-			b.hi = pointwiseMax(b.hi, p.p + p.r)
-		}
+		let b = Self.box(shape(id))
 		boxes[id] = b
+		return b
+	}
+
+	/// `box(_:)` of a stroke that may not be in `strokes` yet (and without the position index, which
+	/// a change to `strokes` rebuilds).
+	func box(of st: DocStroke) -> InkBox {
+		if let b = boxes[st.id] { return b }
+		let b = Self.box(shape(of: st))
+		boxes[st.id] = b
+		return b
+	}
+
+	/// Scalar on purpose: generic SIMD comparisons are very slow in Debug builds.
+	private static func box(_ shape: [InkPoint]) -> InkBox {
+		var b = InkBox(lo: SIMD2(repeating: .infinity), hi: SIMD2(repeating: -.infinity))
+		for p in shape {
+			b.lo.x = min(b.lo.x, p.p.x - p.r)
+			b.lo.y = min(b.lo.y, p.p.y - p.r)
+			b.hi.x = max(b.hi.x, p.p.x + p.r)
+			b.hi.y = max(b.hi.y, p.p.y + p.r)
+		}
 		return b
 	}
 
