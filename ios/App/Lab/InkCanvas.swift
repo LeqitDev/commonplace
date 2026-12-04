@@ -117,7 +117,17 @@ final class InkCanvas: UIView, UIScrollViewDelegate, UIPencilInteractionDelegate
 		let cam = ink.camera
 		let eraser = ink.eraserAt.map { (cam.toScreen($0), CGFloat(ink.eraserSize)) }
 		let frame = ink.selectionFrame()
-		overlay.update(lasso: ink.lasso.map(cam.toScreen), selection: frame, eraser: eraser)
+		// insert space: the line across the view and the band of the room made (or taken away)
+		let space = ink.spaceGuide.map { g in
+			let a = cam.toScreen(g.at)
+			let d = CGFloat(Double(g.d) * cam.zoom)
+			return g.axis == .down
+				? (line: (CGPoint(x: 0, y: a.y), CGPoint(x: bounds.width, y: a.y)),
+					band: CGRect(x: 0, y: min(a.y, a.y + d), width: bounds.width, height: abs(d)), adding: d > 0)
+				: (line: (CGPoint(x: a.x, y: 0), CGPoint(x: a.x, y: bounds.height)),
+					band: CGRect(x: min(a.x, a.x + d), y: 0, width: abs(d), height: bounds.height), adding: d > 0)
+		}
+		overlay.update(lasso: ink.lasso.map(cam.toScreen), selection: frame, eraser: eraser, space: space)
 		guard let frame, !frame.dragging else {
 			menu.isHidden = true
 			return
@@ -164,9 +174,11 @@ private final class PencilScroll: UIScrollView {
 	override func touchesEstimatedPropertiesUpdated(_ touches: Set<UITouch>) { ink?.touchesEstimatedPropertiesUpdated(touches) }
 }
 
-/// Lasso path, selection frame and handles, where a dragged page drops, eraser circle (screen
-/// points).
+/// Lasso path, selection frame and handles, where a dragged page drops, eraser circle, the
+/// insert-space line and band (screen points).
 private final class OverlayView: UIView {
+	private let band = CAShapeLayer()
+	private let guide = CAShapeLayer()
 	private let lasso = CAShapeLayer()
 	private let frameLayer = CAShapeLayer()
 	private let handles = CAShapeLayer()
@@ -176,7 +188,7 @@ private final class OverlayView: UIView {
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
-		for l in [drop, lasso, frameLayer, handles, eraser] {
+		for l in [band, guide, drop, lasso, frameLayer, handles, eraser] {
 			l.fillColor = nil
 			l.lineWidth = 1.5
 			layer.addSublayer(l)
@@ -193,13 +205,28 @@ private final class OverlayView: UIView {
 		drop.fillColor = UIColor.systemBlue.withAlphaComponent(0.12).cgColor
 		eraser.strokeColor = UIColor.gray.cgColor
 		eraser.fillColor = UIColor.gray.withAlphaComponent(0.08).cgColor
+		guide.strokeColor = accent
+		guide.lineDashPattern = [6, 4]
+		band.lineWidth = 0
 	}
 
 	required init?(coder: NSCoder) { fatalError() }
 
-	func update(lasso pts: [CGPoint], selection: SelectionFrame?, eraser at: (CGPoint, CGFloat)?) {
+	func update(
+		lasso pts: [CGPoint], selection: SelectionFrame?, eraser at: (CGPoint, CGFloat)?,
+		space: (line: (CGPoint, CGPoint), band: CGRect, adding: Bool)?
+	) {
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
+		if let s = space {
+			guide.path = polygon([s.line.0, s.line.1], close: false)
+			band.path = UIBezierPath(rect: s.band).cgPath
+			// blue while adding room, grey while taking it away
+			band.fillColor = (s.adding ? UIColor.systemBlue.withAlphaComponent(0.12) : UIColor.gray.withAlphaComponent(0.2)).cgColor
+		} else {
+			guide.path = nil
+			band.path = nil
+		}
 		lasso.path = pts.count > 1 ? polygon(pts, close: false) : nil
 		if let s = selection {
 			frameLayer.path = polygon(s.quad, close: true)

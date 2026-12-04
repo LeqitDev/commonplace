@@ -4,6 +4,7 @@
 // them on the pasteboard as JSON.
 import CommonplaceKit
 import PencilKit
+import PhotosUI
 import SwiftUI
 
 @Observable
@@ -50,17 +51,80 @@ final class LabModel {
 		do { syncMessage = try await LabSync.save(ink.doc, server: server) } catch { syncMessage = error.localizedDescription }
 	}
 
-	/// The note's strokes; returns their pen.
+	/// The note's strokes and items, with the items' files (one that can't be fetched leaves its
+	/// page white); returns the strokes' pen.
 	func open(server: String) async -> PenSettings? {
 		syncing = true
 		defer { syncing = false }
 		do {
-			let (strokes, pen) = try await LabSync.open(server: server)
-			ink.open(strokes)
-			syncMessage = "Opened \(strokes.count) strokes."
+			let (strokes, items, pen) = try await LabSync.open(server: server)
+			var files: [String: Bool] = [:]  // file id → is a PDF
+			for item in items {
+				switch item.content {
+				case .pdf(let f, _): files[f] = true
+				case .image(let f): files[f] = false
+				default: break
+				}
+			}
+			var missing = 0
+			for (f, pdf) in files {
+				guard let data = try? await LabFiles.data(f, server: server) else {
+					missing += 1
+					continue
+				}
+				if pdf { ink.pages.addPdf(f, data: data) } else { ink.pages.addImage(f, data: data) }
+			}
+			ink.open(strokes, items: items)
+			syncMessage = "Opened \(strokes.count) strokes and \(items.count) items" + (missing > 0 ? " (\(missing) files missing)." : ".")
 			return pen
 		} catch {
 			syncMessage = error.localizedDescription
+			return nil
+		}
+	}
+
+	// MARK: adding
+
+	/// Runs an add (a line for the user when it fails).
+	private func adding(_ body: () async throws -> String?) async {
+		syncing = true
+		defer { syncing = false }
+		do {
+			if let failure = try await body() { syncMessage = failure }
+		} catch {
+			syncMessage = error.localizedDescription
+		}
+	}
+
+	/// A PDF of the notes tree, by its file id.
+	func addPdf(notes file: FileMeta, server: String) async {
+		await adding {
+			let data = try await LabFiles.data(file.id, server: server)
+			return ink.addPdf(file.id, data: data) == nil ? "“\(file.name)” isn't a PDF." : nil
+		}
+	}
+
+	/// A PDF from Files: uploaded into the notes tree (Unfiled), then placed.
+	func addPdf(url: URL, server: String) async {
+		await adding {
+			let scoped = url.startAccessingSecurityScopedResource()
+			defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+			let data = try Data(contentsOf: url)
+			guard PageCache.pageSizes(data) != nil else { return "“\(url.lastPathComponent)” isn't a PDF." }
+			let id = try await LabFiles.upload(data, name: url.lastPathComponent, mime: "application/pdf", tree: true, server: server)
+			ink.addPdf(id, data: data)
+			return nil
+		}
+	}
+
+	/// An image from Photos: HEIC becomes JPEG; uploaded as a plain file, then placed.
+	func addImage(_ item: PhotosPickerItem, server: String) async {
+		await adding {
+			guard let raw = try await item.loadTransferable(type: Data.self), let img = LabFiles.webImage(raw) else {
+				return "That picture couldn't be read."
+			}
+			let id = try await LabFiles.upload(img.data, name: "Image.\(img.ext)", mime: img.mime, tree: false, server: server)
+			ink.addImage(id, data: img.data)
 			return nil
 		}
 	}
@@ -115,6 +179,10 @@ struct InkLab: View {
 	@State private var onlyOurs = false
 	@State private var pkInk: PKInk.InkType = .pen
 	@State private var editing = false
+	@State private var pickingNotesPdf = false
+	@State private var pickingFile = false
+	@State private var pickingImage = false
+	@State private var photo: PhotosPickerItem?
 	@AppStorage("server") private var server = ""
 
 	var body: some View {
@@ -138,6 +206,21 @@ struct InkLab: View {
 			.navigationBarTitleDisplayMode(.inline)
 			.toolbar { toolbar }
 			.onChange(of: settings) { _, s in InkLab.save(s) }
+			.sheet(isPresented: $pickingNotesPdf) {
+				NotesPdfList(server: server) { f in
+					pickingNotesPdf = false
+					Task { await model.addPdf(notes: f, server: server) }
+				}
+			}
+			.fileImporter(isPresented: $pickingFile, allowedContentTypes: [.pdf]) { result in
+				if case .success(let url) = result { Task { await model.addPdf(url: url, server: server) } }
+			}
+			.photosPicker(isPresented: $pickingImage, selection: $photo, matching: .images)
+			.onChange(of: photo) { _, item in
+				guard let item else { return }
+				photo = nil
+				Task { await model.addImage(item, server: server) }
+			}
 		}
 	}
 
@@ -161,13 +244,19 @@ struct InkLab: View {
 				Image(systemName: "pencil.tip").tag(InkTool.pen)
 				Image(systemName: "eraser").tag(InkTool.eraser)
 				Image(systemName: "lasso").tag(InkTool.lasso)
+				Image(systemName: "arrow.up.and.down").tag(InkTool.space)
 			}
 			.pickerStyle(.segmented)
-			.frame(width: 150)
+			.frame(width: 200)
 			Toggle(isOn: Binding(get: { model.lassoObjects }, set: { model.lassoObjects = $0 })) {
 				Text(model.lassoObjects ? "Ink + objects" : "Ink only")
 			}
 			.help("What the lasso selects")
+			Menu("Add") {
+				Button("PDF from notes…") { pickingNotesPdf = true }
+				Button("PDF from Files…") { pickingFile = true }
+				Button("Image…") { pickingImage = true }
+			}
 		}
 		ToolbarItemGroup(placement: .topBarTrailing) {
 			Picker("PencilKit ink", selection: $pkInk) {
@@ -240,6 +329,43 @@ struct InkLab: View {
 
 	static func save(_ s: PenSettings) {
 		UserDefaults.standard.set(try? JSONEncoder().encode(s), forKey: key)
+	}
+}
+
+/// The PDFs of the notes tree, to add one.
+private struct NotesPdfList: View {
+	let server: String
+	let pick: (FileMeta) -> Void
+	@Environment(\.dismiss) private var dismiss
+	@State private var files: [FileMeta]?
+	@State private var failure: String?
+
+	var body: some View {
+		NavigationStack {
+			Group {
+				if let failure {
+					Text(failure).foregroundStyle(.secondary)
+				} else if let files {
+					if files.isEmpty {
+						Text("No PDFs in the notes.").foregroundStyle(.secondary)
+					} else {
+						List(files) { f in
+							Button { pick(f) } label: {
+								LabeledContent(f.name, value: ByteCountFormatter.string(fromByteCount: Int64(f.size), countStyle: .file))
+							}
+						}
+					}
+				} else {
+					ProgressView()
+				}
+			}
+			.navigationTitle("PDF from notes")
+			.navigationBarTitleDisplayMode(.inline)
+			.toolbar { Button("Cancel") { dismiss() } }
+		}
+		.task {
+			do { files = try await LabFiles.treePdfs(server: server) } catch { failure = error.localizedDescription }
+		}
 	}
 }
 
@@ -342,8 +468,30 @@ private struct InkHost: UIViewRepresentable {
 			// the lasso with objects, for the selection steps
 			model.setTool(.lasso)
 			model.lassoObjects = true
+			// with -labSave <server>: the demo's PDF uploaded into the notes tree and its image as a
+			// plain file first (the items carry their ids), and the result saved
+			let server = args.firstIndex(of: "-labSave").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
 			// after the first layout, which puts the view at 100 %
-			DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { v.pdfDemo(show: { [c] cam in c.show(cam) }) }
+			DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+				let show = { [c] (cam: Camera) in c.show(cam) }
+				guard let server else { return v.pdfDemo(show: show) }
+				Task {
+					var files = InkView.DemoFiles()
+					do {
+						files.pdf = try await LabFiles.upload(files.pdfData, name: "Ink lab demo.pdf", mime: "application/pdf", tree: true, server: server)
+						files.image = try await LabFiles.upload(files.imageData, name: "Ink lab demo.png", mime: "image/png", tree: false, server: server)
+					} catch {
+						return print("LAB save: upload failed: \(error.localizedDescription)")
+					}
+					print("LAB save: uploaded the PDF as \(files.pdf), the image as \(files.image)")
+					v.pdfDemo(files: files, show: show) {
+						Task {
+							await model.save(server: server)
+							print("LAB save: \(model.syncMessage ?? "")")
+						}
+					}
+				}
+			}
 		} else if let i = args.firstIndex(of: "-labSave"), i + 1 < args.count {
 			// Simulator: the edit demo, saved to the given server (output on the console)
 			model.setTool(.lasso)
@@ -359,6 +507,8 @@ private struct InkHost: UIViewRepresentable {
 				Task {
 					_ = await model.open(server: args[i + 1])
 					print("LAB open: \(model.syncMessage ?? "")")
+					// the view the PDF demo ends with, to compare screenshots
+					if args.contains("-labPdfView") { c.show(Camera(zoom: 0.22, translate: SIMD2(10, 10))) }
 				}
 			}
 		} else if args.contains("-labEditDemo") {
@@ -427,7 +577,7 @@ private struct PencilKitHost: UIViewRepresentable {
 		switch tool {
 		case .pen: model.pk.tool = PKInkingTool(ink, color: color, width: width)
 		case .eraser: model.pk.tool = PKEraserTool(eraserMode == .stroke ? .vector : .bitmap, width: CGFloat(eraserSize * 2))
-		case .lasso: model.pk.tool = PKLassoTool()
+		case .lasso, .space: model.pk.tool = PKLassoTool()  // PencilKit has no insert space
 		}
 		model.pk.drawingPolicy = fingers ? .anyInput : .pencilOnly
 	}

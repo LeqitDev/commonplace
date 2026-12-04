@@ -17,6 +17,7 @@
 // live stroke grows in an `InkBuilder`; a finished stroke stays an overlay until the Pencil's late
 // force values are in, then joins its tile.
 import CommonplaceKit
+import ImageIO
 import Metal
 import QuartzCore
 import UIKit
@@ -44,7 +45,7 @@ struct Camera: Equatable {
 }
 
 enum InkTool: String, CaseIterable {
-	case pen, eraser, lasso
+	case pen, eraser, lasso, space
 }
 
 enum EraserMode: String, CaseIterable {
@@ -95,6 +96,7 @@ final class InkView: UIView {
 			guard tool != oldValue else { return }
 			deselect()
 			lasso = []
+			space = nil
 			onOverlay?()
 		}
 	}
@@ -112,7 +114,7 @@ final class InkView: UIView {
 
 	// live stroke
 	private var active: UITouch?
-	private enum Mode { case draw, erase, lasso, drag, tap }
+	private enum Mode { case draw, erase, lasso, drag, tap, space }
 	private var mode = Mode.draw
 	private var live: InkBuilder?
 	/// Segments between `live.stable` points; `used` of those points are in it.
@@ -126,8 +128,11 @@ final class InkView: UIView {
 	/// Finished strokes (ids) still waiting for forces (drawn as overlay), with a deadline.
 	private var settling: [Int: CFTimeInterval] = [:]
 
-	// eraser and lasso
+	// eraser, lasso and insert space
 	private(set) var lasso: [SIMD2<Float>] = []
+	/// The insert-space drag: where the pen went down and is now (document points), and the axis
+	/// once the first 8 pt of movement decided it.
+	private var space: (from: SIMD2<Float>, to: SIMD2<Float>, axis: SpaceAxis?)?
 	private(set) var eraserAt: SIMD2<Float>?
 	private var lastErase: SIMD2<Float>?
 
@@ -348,14 +353,51 @@ final class InkView: UIView {
 		if doc.redo() { changed() }
 	}
 
-	/// Replaces the strokes with stored ones (opening a note).
-	func open(_ strokes: [(samples: [InkSample], t: Affine, color: [Float], z: Int?, on: String?)]) {
+	/// Replaces the strokes and items with stored ones (opening a note); the items' files are
+	/// registered with `pages` by the caller (a missing one leaves its page white).
+	func open(_ strokes: [(samples: [InkSample], t: Affine, color: [Float], z: Int?, on: String?)], items: [InkItem]) {
 		guard live == nil else { return }
 		deselect()
 		settling = [:]
 		pending = [:]
-		doc.load(strokes)
+		doc.load(strokes, items: items)
 		changed()
+	}
+
+	// MARK: adding PDFs and images
+
+	/// The middle of the view in document points.
+	private var viewCentre: SIMD2<Float> { camera.toDoc(CGPoint(x: bounds.midX, y: bounds.midY)) }
+
+	/// Places a PDF (registered as `fileId`) as a one-column grid at `origin`, else with its first
+	/// page centred in the view. Returns its group id; nil if the data isn't a PDF.
+	@discardableResult
+	func addPdf(_ fileId: String, data: Data, at origin: SIMD2<Float>? = nil) -> String? {
+		guard let sizes = PageCache.pageSizes(data), let first = sizes.first else { return nil }
+		pages.addPdf(fileId, data: data)
+		let o = origin ?? viewCentre - SIMD2(Float(first.w), Float(first.h)) / 2
+		let gid = doc.placePdf(fileId: fileId, pages: sizes, at: o)
+		changed()
+		return gid
+	}
+
+	/// Places an image (registered as `fileId`) at `origin` with `size` (pt), else centred in the
+	/// view at its pixel size, shrunk to 60 % of the view. Returns its id; nil if it isn't an image.
+	@discardableResult
+	func addImage(_ fileId: String, data: Data, at origin: SIMD2<Float>? = nil, size: SIMD2<Float>? = nil) -> String? {
+		guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+			let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+			let pw = props[kCGImagePropertyPixelWidth] as? Int, let ph = props[kCGImagePropertyPixelHeight] as? Int, pw > 0, ph > 0
+		else { return nil }
+		// orientations 5…8 turn the picture by 90°
+		let turned = ((props[kCGImagePropertyOrientation] as? Int) ?? 1) >= 5
+		let px = turned ? SIMD2(Float(ph), Float(pw)) : SIMD2(Float(pw), Float(ph))
+		let view = shownBox.hi - shownBox.lo
+		let s = size ?? px * min(1, 0.6 * min(view.x / px.x, view.y / px.y))
+		pages.addImage(fileId, data: data)
+		let id = doc.placeImage(fileId: fileId, w: Double(s.x), h: Double(s.y), at: origin ?? viewCentre - s / 2)
+		changed()
+		return id
 	}
 
 	func clear() {
@@ -629,6 +671,31 @@ final class InkView: UIView {
 		changed()
 	}
 
+	/// The insert-space drag once its axis is decided: the line's point, the room (along the
+	/// axis, negative = taking room away) and the axis, for the overlay.
+	var spaceGuide: (at: SIMD2<Float>, d: Float, axis: SpaceAxis)? {
+		guard let s = space, let axis = s.axis else { return nil }
+		return (s.from, axis == .down ? s.to.y - s.from.y : s.to.x - s.from.x, axis)
+	}
+
+	private func moveSpace(to p: SIMD2<Float>) {
+		guard var s = space else { return }
+		s.to = p
+		let v = (p - s.from) * Float(camera.zoom)
+		if s.axis == nil, simd_length(v) >= 8 { s.axis = abs(v.y) >= abs(v.x) ? .down : .right }
+		space = s
+		onOverlay?()
+	}
+
+	/// The pen lifted: one `insertSpace` (nothing moved while dragging: re-tiling on every move
+	/// would cost frames).
+	private func finishSpace() {
+		defer { space = nil }
+		guard let g = spaceGuide, g.d != 0 else { return }
+		doc.insertSpace(at: g.at, by: g.d, g.axis)
+		changed()
+	}
+
 	// MARK: demo and tests
 
 	/// Adds finished strokes straight into the document (demo, stress test), one undo step.
@@ -742,13 +809,43 @@ final class InkView: UIView {
 		}
 	}
 
-	/// A generated PDF as a one-column grid at `origin`: numbered A4 pages with a few lines of text
-	/// in three sizes, so sharpness shows. Returns its group id.
+	/// The demo's PDF and image, under fixed ids (not on any server), or uploaded (`-labSave`).
+	struct DemoFiles {
+		var pdf = "demo-pdf"
+		var pdfData = InkView.demoPdf(pages: 20)
+		var image = "demo-image"
+		var imageData = InkView.demoImage()
+	}
+
+	/// A generated PDF as a one-column grid at `origin`. Returns its group id.
 	@discardableResult
 	func placeDemoPdf(pages n: Int, at origin: SIMD2<Float> = SIMD2(40, 40)) -> String {
+		addPdf("demo-pdf", data: Self.demoPdf(pages: n), at: origin)!
+	}
+
+	/// A 400 × 300 px PNG: a few coloured shapes and "Image", so its place and orientation show.
+	static func demoImage() -> Data {
+		let f = UIGraphicsImageRendererFormat()
+		f.scale = 1
+		return UIGraphicsImageRenderer(size: CGSize(width: 400, height: 300), format: f).pngData { ctx in
+			UIColor(red: 0.93, green: 0.95, blue: 1, alpha: 1).setFill()
+			ctx.fill(CGRect(x: 0, y: 0, width: 400, height: 300))
+			UIColor(red: 0.2, green: 0.45, blue: 0.85, alpha: 1).setFill()
+			ctx.fill(CGRect(x: 20, y: 20, width: 160, height: 110))
+			UIColor(red: 0.9, green: 0.4, blue: 0.2, alpha: 1).setFill()
+			UIBezierPath(ovalIn: CGRect(x: 230, y: 40, width: 140, height: 140)).fill()
+			UIColor(red: 0.2, green: 0.6, blue: 0.35, alpha: 1).setFill()
+			ctx.fill(CGRect(x: 20, y: 170, width: 360, height: 30))
+			("Image" as NSString).draw(
+				at: CGPoint(x: 24, y: 220), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 44), .foregroundColor: UIColor(white: 0.1, alpha: 1)])
+		}
+	}
+
+	/// Numbered A4 pages with a few lines of text in three sizes, so sharpness shows.
+	static func demoPdf(pages n: Int) -> Data {
 		let size = CGSize(width: 595, height: 842)
 		let text = "The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs. "
-		let data = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: size)).pdfData { ctx in
+		return UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: size)).pdfData { ctx in
 			for i in 1...max(n, 1) {
 				ctx.beginPage()
 				let dark = UIColor(white: 0.1, alpha: 1)
@@ -762,17 +859,15 @@ final class InkView: UIView {
 				("\(i) / \(n)" as NSString).draw(at: CGPoint(x: 280, y: 798), withAttributes: small)
 			}
 		}
-		pages.addPdf("demo-pdf", data: data)
-		let gid = doc.placePdf(fileId: "demo-pdf", pages: PageCache.pageSizes(data) ?? [], at: origin)
-		changed()
-		return gid
 	}
 
 	/// `-labPdfDemo`: a 20-page PDF in a column (shown at 30 %) and a stroke on page 2; after 1 s
 	/// 400 % on page 1, and how long until its sharp part is drawn; then the page steps
-	/// (`pageDemo`). The PDF lies at x 300, so there is room for a note left of it.
-	func pdfDemo(show: @escaping (Camera) -> Void) {
-		let all = doc.pages(placeDemoPdf(pages: 20, at: SIMD2(300, 40)))
+	/// (`pageDemo`), after which `done` runs. The PDF lies at x 300, so there is room for a note
+	/// left of it.
+	func pdfDemo(files: DemoFiles = DemoFiles(), show: @escaping (Camera) -> Void, done: (() -> Void)? = nil) {
+		guard let gid = addPdf(files.pdf, data: files.pdfData, at: SIMD2(300, 40)) else { return }
+		let all = doc.pages(gid)
 		guard all.count > 1 else { return }
 		let p2 = doc.rect(all[1])
 		add([(0..<200).map { i in
@@ -799,16 +894,20 @@ final class InkView: UIView {
 				}
 				print("LAB pdf demo: page 1 not sharp after 3 s")
 			}
-			DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { [weak self] in self?.pageDemo(all.map(\.id), show: show) }
+			DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { [weak self] in
+				self?.pageDemo(all.map(\.id), files: files, show: show, done: done)
+			}
 		}
 	}
 
 	/// The page steps of `-labPdfDemo`, through the same paths as touches, 2.5 s apart (for
 	/// screenshots; each prints a "LAB pdf step" line): a blue note beside page 3, left of it; page 3
 	/// tapped with the lasso and dragged onto page 1 (a pause a third of the way); two columns and "Own row" on
-	/// page 2; "Notes beside" off, and page 3 dragged down onto page 4 (a pause over page 4); then
-	/// whether a finger grabs a lone page and the whole PDF.
-	private func pageDemo(_ ids: [String], show: @escaping (Camera) -> Void) {
+	/// page 2; "Notes beside" off, and page 3 dragged down onto page 4 (a pause over page 4);
+	/// whether a finger grabs a lone page and the whole PDF; then an image right of the grid, a red
+	/// line left of it (both below page 1), and 120 pt of room made in the gutter below page 1 with
+	/// the insert-space tool.
+	private func pageDemo(_ ids: [String], files: DemoFiles, show: @escaping (Camera) -> Void, done: (() -> Void)?) {
 		let blue: [Float] = [0.1, 0.25, 0.75, 1]
 		func rect(_ id: String) -> InkBox { doc.rect(doc.items.first { $0.id == id }!) }
 		func centre(_ id: String) -> SIMD2<Float> { (rect(id).lo + rect(id).hi) / 2 }
@@ -884,6 +983,37 @@ final class InkView: UIView {
 			let lone = self.hitsSelection(mid)
 			self.selectWholePdf()
 			print("LAB pdf step 5 (finger): grabs the lone page \(lone), grabs the whole PDF \(self.hitsSelection(mid)), the Pencil grabs it \(self.grab(mid, finger: false) != nil)")
+			await pause()
+			// 6: an image right of the grid and a red line left of it, below page 1; then the
+			// insert-space tool from the gutter below page 1, 120 pt down
+			self.deselect()
+			let r1 = rect(ids[0])
+			let right = self.doc.pages(self.doc.items[0].pdf!.gid).map { rect($0.id).hi.x }.max()!
+			guard let image = self.addImage(files.image, data: files.imageData, at: SIMD2(right + 40, r1.hi.y + 200), size: SIMD2(200, 150))
+			else { return print("LAB pdf step 6: the image wasn't placed") }
+			let redColor: [Float] = [0.8, 0.15, 0.15, 1]
+			self.doc.add(InkCoding.quantized((0..<120).map { i in
+				let u = Float(i) / 119
+				return InkSample(p: SIMD2(50 + u * 210, r1.hi.y + 300 + sin(u * 12) * 14), force: 0.5, t: Double(i) / 240)
+			}), color: redColor)
+			self.changed()
+			func where6() -> String {
+				let below = ids.map { "\(name($0)) \(Int(rect($0).lo.y))" }.prefix(6).joined(separator: ", ")
+				// by colour: a moved stroke gets a new id
+				let red = self.doc.strokes.first { $0.color == redColor }
+				let line = red.map { Int(self.doc.box($0.id).lo.y) } ?? -1
+				let on = red?.on
+				return "page tops \(below); image at \(Int(rect(image).lo.y)), red line at \(line) on \(name(on))"
+			}
+			let before = where6()
+			let at = SIMD2((r1.lo.x + r1.hi.x) / 2, r1.hi.y + 12)
+			self.tool = .space
+			self.space = (at, at + SIMD2(0, 120), .down)
+			self.finishSpace()
+			self.tool = .lasso
+			describe("6 (image right of the grid, 120 pt inserted below page 1)")
+			print("LAB pdf step 6 positions: before \(before); after \(where6())")
+			done?()
 		}
 	}
 
@@ -1027,6 +1157,11 @@ final class InkView: UIView {
 			mode = .lasso
 			lasso = [camera.toDoc(at)]
 			onOverlay?()
+		case .space:
+			mode = .space
+			let p = camera.toDoc(at)
+			space = (p, p, nil)
+			onOverlay?()
 		}
 	}
 
@@ -1047,6 +1182,8 @@ final class InkView: UIView {
 			onOverlay?()
 		case .drag:
 			dragTo(touch.preciseLocation(in: self))
+		case .space:
+			moveSpace(to: camera.toDoc(touch.preciseLocation(in: self)))
 		case .tap:
 			break
 		}
@@ -1058,6 +1195,9 @@ final class InkView: UIView {
 		case .draw:
 			take(touch, event)
 			finish()
+		case .space:
+			moveSpace(to: camera.toDoc(touch.preciseLocation(in: self)))
+			end(cancelled: false)
 		case .erase, .lasso, .drag, .tap:
 			end(cancelled: false)
 		}
@@ -1091,6 +1231,8 @@ final class InkView: UIView {
 			endDrag()
 		case .tap:
 			if !cancelled { deselect() }
+		case .space:
+			if cancelled { space = nil } else { finishSpace() }
 		case .draw:
 			break
 		}
