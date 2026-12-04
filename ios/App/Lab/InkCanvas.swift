@@ -29,6 +29,8 @@ final class InkCanvas: UIView, UIScrollViewDelegate, UIPencilInteractionDelegate
 	var onRedo: (() -> Void)?
 	/// "Paste" of the long press menu, at that point (screen points).
 	var onPaste: ((CGPoint) -> Void)?
+	/// What a selection action did ("Copied", …), for the pill under the bar.
+	var onNotice: ((String) -> Void)?
 	private var editMenu: UIEditMenuInteraction!
 	private let longPress = UILongPressGestureRecognizer()
 
@@ -68,13 +70,23 @@ final class InkCanvas: UIView, UIScrollViewDelegate, UIPencilInteractionDelegate
 		scroll.pinchGestureRecognizer?.allowedTouchTypes = fingersOnly
 		addSubview(menu)
 		menu.isHidden = true
-		menu.onDelete = { [ink] in ink.deleteSelection() }
-		menu.onCopy = { [ink] in InkPasteboard.write(ink.copySelection()) }
-		menu.onCut = { [ink] in
+		menu.onDelete = { [weak self, ink] in
+			ink.deleteSelection()
+			self?.onNotice?("Deleted")
+		}
+		menu.onCopy = { [weak self, ink] in
+			InkPasteboard.write(ink.copySelection())
+			self?.onNotice?("Copied")
+		}
+		menu.onCut = { [weak self, ink] in
 			InkPasteboard.write(ink.copySelection())
 			ink.deleteSelection()
+			self?.onNotice?("Cut")
 		}
-		menu.onDuplicate = { [ink] in ink.duplicateSelection() }
+		menu.onDuplicate = { [weak self, ink] in
+			ink.duplicateSelection()
+			self?.onNotice?("Duplicated")
+		}
 		menu.onColor = { [ink] c in ink.recolorSelection(c) }
 		menu.onLayout = { [ink] l in ink.layoutSelection(l) }
 		menu.onAlone = { [ink] in ink.toggleAloneSelection() }
@@ -321,8 +333,8 @@ private final class OverlayView: UIView {
 	}
 }
 
-/// Cut · Copy · Duplicate · Colour · Delete, above the selection; with items no Duplicate and
-/// Colour, and for a PDF's pages a Layout menu.
+/// Cut · Copy · Duplicate · Colour · Delete, above the selection, on interactive Liquid Glass (it
+/// answers a press); with items no Duplicate and Colour, and for a PDF's pages a Layout menu.
 private final class SelectionMenu: UIView {
 	var onDelete: (() -> Void)?
 	var onCopy: (() -> Void)?
@@ -335,27 +347,31 @@ private final class SelectionMenu: UIView {
 	/// The selected PDF and how many items are selected, read when the Layout menu opens.
 	var state: (() -> (pdf: (gid: String, layout: PdfLayout, alone: Bool)?, items: Int))?
 	private let stack = UIStackView()
+	private let glass: UIVisualEffectView = {
+		let g = UIGlassEffect(style: .regular)
+		g.isInteractive = true
+		return UIVisualEffectView(effect: g)
+	}()
 	private var duplicate: UIButton!
 	private var colour: UIButton!
 	private var layout: UIButton!
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
-		backgroundColor = .secondarySystemBackground
-		layer.cornerRadius = 18
-		layer.shadowColor = UIColor.black.cgColor
-		layer.shadowOpacity = 0.12
-		layer.shadowRadius = 8
-		layer.shadowOffset = CGSize(width: 0, height: 2)
+		tintColor = .label  // monochrome, as the bar
+		glass.cornerConfiguration = .capsule()
+		glass.frame = bounds
+		glass.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+		addSubview(glass)
 		stack.axis = .horizontal
 		stack.spacing = 4
 		stack.translatesAutoresizingMaskIntoConstraints = false
-		addSubview(stack)
+		glass.contentView.addSubview(stack)
 		NSLayoutConstraint.activate([
-			stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-			stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-			stack.topAnchor.constraint(equalTo: topAnchor),
-			stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+			stack.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor, constant: 8),
+			stack.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor, constant: -8),
+			stack.topAnchor.constraint(equalTo: glass.contentView.topAnchor),
+			stack.bottomAnchor.constraint(equalTo: glass.contentView.bottomAnchor),
 		])
 		stack.addArrangedSubview(button("Cut", "scissors") { [weak self] in self?.onCut?() })
 		stack.addArrangedSubview(button("Copy", "doc.on.doc") { [weak self] in self?.onCopy?() })
@@ -450,7 +466,7 @@ private final class SelectionMenu: UIView {
 
 	override var intrinsicContentSize: CGSize {
 		let s = stack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
-		return CGSize(width: s.width + 16, height: 36)
+		return CGSize(width: s.width + 16, height: 44)
 	}
 
 	private func button(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> UIButton {

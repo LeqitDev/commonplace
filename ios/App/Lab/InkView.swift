@@ -73,13 +73,12 @@ final class InkView: UIView {
 
 	let doc = InkDocument()
 
+	/// The pen of new strokes; drawn strokes keep their own (`DocStroke.pen`), so a change only
+	/// reaches the live stroke.
 	var settings = PenSettings() {
 		didSet {
 			guard settings != oldValue else { return }
 			doc.settings = settings
-			segs = [:]
-			allStale = true
-			if !selection.isEmpty { buildSelection() }
 			requestFrame()
 		}
 	}
@@ -357,7 +356,7 @@ final class InkView: UIView {
 
 	/// Replaces the strokes and items with stored ones (opening a note); the items' files are
 	/// registered with `pages` by the caller (a missing one leaves its page white).
-	func open(_ strokes: [(samples: [InkSample], t: Affine, color: [Float], z: Int?, on: String?)], items: [InkItem]) {
+	func open(_ strokes: [(samples: [InkSample], t: Affine, color: [Float], pen: InkPen?, z: Int?, on: String?)], items: [InkItem]) {
 		guard live == nil else { return }
 		deselect()
 		settling = [:]

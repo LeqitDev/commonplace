@@ -86,6 +86,8 @@ public struct DocStroke: Equatable, Sendable {
 	public var t: Affine
 	/// RGBA, 0…1.
 	public var color: [Float]
+	/// How the samples become the stroke: its own, so a later change of the pen leaves it as drawn.
+	public var pen: InkPen
 	/// Drawing order: a stroke with a higher `z` lies on top. A new stroke or a copy gets the next
 	/// one; a moved, recoloured or cut stroke keeps its own. Saved with the stroke, so the order
 	/// survives (the array is always in `z` order).
@@ -146,14 +148,8 @@ public final class InkDocument {
 	private var layout = 0
 	/// Bumped by every change except `add` (which only appends).
 	public private(set) var version = 0
-	public var settings: PenSettings {
-		didSet {
-			guard settings != oldValue else { return }
-			shapes = [:]
-			boxes = [:]
-			version += 1
-		}
-	}
+	/// The pen of new strokes (every stroke keeps its own, `DocStroke.pen`).
+	public var settings: PenSettings
 
 	var shapes: [Int: [InkPoint]] = [:]
 	private var boxes: [Int: InkBox] = [:]
@@ -239,7 +235,7 @@ public final class InkDocument {
 	func shape(of st: DocStroke) -> [InkPoint] {
 		if let s = shapes[st.id] { return s }
 		let k = st.t.scale
-		let s = InkShape.points(st.samples, settings: settings, final: true).map { InkPoint(st.t.apply($0.p), $0.r * k) }
+		let s = InkShape.points(st.samples, settings: st.pen.settings, final: true).map { InkPoint(st.t.apply($0.p), $0.r * k) }
 		shapes[st.id] = s
 		return s
 	}
@@ -468,7 +464,7 @@ public final class InkDocument {
 
 	@discardableResult
 	public func add(_ samples: [InkSample], color: [Float], t: Affine = .identity) -> Int {
-		var st = DocStroke(id: newId(), samples: samples, t: t, color: color, z: newZ())
+		var st = DocStroke(id: newId(), samples: samples, t: t, color: color, pen: InkPen(settings), z: newZ())
 		st.on = owner(of: st, regions: gridRegions())
 		change(bump: false) { strokes.append(st) }
 		return st.id
@@ -479,9 +475,10 @@ public final class InkDocument {
 	public func add(all list: [(samples: [InkSample], color: [Float])]) -> [Int] {
 		var ids: [Int] = []
 		let regions = gridRegions()
+		let pen = InkPen(settings)
 		change(bump: false) {
 			for (samples, color) in list {
-				var st = DocStroke(id: newId(), samples: samples, t: .identity, color: color, z: newZ())
+				var st = DocStroke(id: newId(), samples: samples, t: .identity, color: color, pen: pen, z: newZ())
 				st.on = owner(of: st, regions: regions)
 				strokes.append(st)
 				ids.append(st.id)
@@ -491,15 +488,18 @@ public final class InkDocument {
 	}
 
 	/// Replaces everything with stored strokes and items (opening a note), strokes in `z` order
-	/// (strokes without one keep their place after the one before): not an undo step, history cleared.
-	public func load(_ list: [(samples: [InkSample], t: Affine, color: [Float], z: Int?, on: String?)], items: [InkItem] = []) {
+	/// (strokes without one keep their place after the one before), each with its pen (nil: the
+	/// current one): not an undo step, history cleared.
+	public func load(
+		_ list: [(samples: [InkSample], t: Affine, color: [Float], pen: InkPen?, z: Int?, on: String?)], items: [InkItem] = []
+	) {
 		var z = -1
 		let placed = list.enumerated().map { i, s in
 			z = s.z ?? (z + 1)
 			return (i: i, z: z, s: s)
 		}
 		strokes = placed.sorted { ($0.z, $0.i) < ($1.z, $1.i) }.map {
-			DocStroke(id: newId(), samples: $0.s.samples, t: $0.s.t, color: $0.s.color, z: $0.z, on: $0.s.on)
+			DocStroke(id: newId(), samples: $0.s.samples, t: $0.s.t, color: $0.s.color, pen: $0.s.pen ?? InkPen(settings), z: $0.z, on: $0.s.on)
 		}
 		self.items = items
 		nextZ = (strokes.map(\.z).max() ?? -1) + 1
@@ -555,7 +555,7 @@ public final class InkDocument {
 		for i in hit(p, radius) {
 			let st = strokes[i]
 			let k = st.t.scale
-			let tr = InkShape.trace(st.samples, settings: settings)
+			let tr = InkShape.trace(st.samples, settings: st.pen.settings)
 			let pos = tr.map { st.t.apply($0.p) }
 			var keep = tr.indices.map { j in
 				let v = pos[j] - p
@@ -584,11 +584,11 @@ public final class InkDocument {
 					run.append(run.isEmpty && j > 0 ? smoothed(j) : st.samples[j])
 				} else if !run.isEmpty {
 					run[run.count - 1] = smoothed(j - 1)
-					pieces.append(DocStroke(id: newId(), samples: run, t: st.t, color: st.color, z: st.z, on: st.on))
+					pieces.append(DocStroke(id: newId(), samples: run, t: st.t, color: st.color, pen: st.pen, z: st.z, on: st.on))
 					run = []
 				}
 			}
-			if !run.isEmpty { pieces.append(DocStroke(id: newId(), samples: run, t: st.t, color: st.color, z: st.z, on: st.on)) }
+			if !run.isEmpty { pieces.append(DocStroke(id: newId(), samples: run, t: st.t, color: st.color, pen: st.pen, z: st.z, on: st.on)) }
 			replaced[i] = pieces
 		}
 		guard !replaced.isEmpty else { return false }
@@ -633,7 +633,7 @@ public final class InkDocument {
 	}
 
 	public func recolor(_ ids: [Int], _ color: [Float]) -> [Int] {
-		replace(ids) { st, id in DocStroke(id: id, samples: st.samples, t: st.t, color: color, z: st.z, on: st.on) }
+		replace(ids) { st, id in DocStroke(id: id, samples: st.samples, t: st.t, color: color, pen: st.pen, z: st.z, on: st.on) }
 	}
 
 	/// Copies on top, moved by `offset`.
@@ -644,7 +644,7 @@ public final class InkDocument {
 		let regions = gridRegions()
 		change {
 			for st in strokes where want.contains(st.id) {
-				var copy = DocStroke(id: newId(), samples: st.samples, t: st.t.then(m), color: st.color, z: newZ())
+				var copy = DocStroke(id: newId(), samples: st.samples, t: st.t.then(m), color: st.color, pen: st.pen, z: newZ())
 				if let s = shapes[st.id] { shapes[copy.id] = s.map { InkPoint(m.apply($0.p), $0.r) } }
 				copy.on = owner(of: copy, regions: regions)
 				strokes.append(copy)

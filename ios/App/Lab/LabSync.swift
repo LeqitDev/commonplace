@@ -126,26 +126,23 @@ enum LabSync {
 		return "Saved \(strokes) strokes in \(tiles.count) tiles (\(uploaded) uploaded) and \(items.count) items to \(base.appending(path: "notes/\(noteId)"))"
 	}
 
-	/// The note's own-engine strokes (in drawing order once loaded: `InkDocument.load` sorts by
-	/// `z`) with the item each belongs to, its items, and the pen of the first stroke (the lab
-	/// draws everything with one pen).
+	/// The note's own-engine strokes, each with its pen and the item it belongs to (in drawing
+	/// order once loaded: `InkDocument.load` sorts by `z`), and its items.
 	static func open(server: String) async throws -> (
-		strokes: [(samples: [InkSample], t: Affine, color: [Float], z: Int?, on: String?)], items: [InkItem], pen: PenSettings?
+		strokes: [(samples: [InkSample], t: Affine, color: [Float], pen: InkPen?, z: Int?, on: String?)], items: [InkItem]
 	) {
 		let base = try base(server)
 		await cookies()
-		guard let note = try await note(base), let ink = note.ink else { return ([], [], nil) }
-		var strokes: [(samples: [InkSample], t: Affine, color: [Float], z: Int?, on: String?)] = []
-		var pen: PenSettings?
+		guard let note = try await note(base), let ink = note.ink else { return ([], []) }
+		var strokes: [(samples: [InkSample], t: Affine, color: [Float], pen: InkPen?, z: Int?, on: String?)] = []
 		for key in ink.tiles.keys.sorted() {
 			let (data, _) = try await send(URLRequest(url: base.appending(path: "files/\(ink.tiles[key]!)")), "GET tile")
 			for s in try JSONDecoder().decode(InkTile.self, from: data).strokes {
 				guard let d = InkCoding.decode(s) else { continue }  // PencilKit strokes: not ours
-				strokes.append((d.samples, d.t, d.color, d.z, d.on))  // the document sorts by z
-				if pen == nil { pen = d.pen }
+				strokes.append((d.samples, d.t, d.color, InkPen(d.pen), d.z, d.on))  // the document sorts by z
 			}
 		}
-		return (strokes, ink.items, pen)
+		return (strokes, ink.items)
 	}
 
 	private struct NewNote: Encodable {

@@ -381,7 +381,7 @@ extension InkDocument {
 		for i in strokes.indices {
 			let old = strokes[i]
 			guard let m = plan[old.id] else { continue }
-			var new = DocStroke(id: newId(), samples: old.samples, t: old.t.then(m), color: old.color, z: old.z, on: old.on)
+			var new = DocStroke(id: newId(), samples: old.samples, t: old.t.then(m), color: old.color, pen: old.pen, z: old.z, on: old.on)
 			if let s = shapes[old.id] { shapes[new.id] = s.map { InkPoint(m.apply($0.p), $0.r * m.scale) } }
 			if reown.contains(old.id) { new.on = owner(of: new, regions: regions) }
 			strokes[i] = new
@@ -412,7 +412,7 @@ extension InkDocument {
 			}
 			let on = owner(of: pts, regions: all)
 			guard on != st.on else { continue }
-			let new = DocStroke(id: newId(), samples: st.samples, t: st.t, color: st.color, z: st.z, on: on)
+			let new = DocStroke(id: newId(), samples: st.samples, t: st.t, color: st.color, pen: st.pen, z: st.z, on: on)
 			shapes[new.id] = shapes[st.id]
 			strokes[i] = new
 		}

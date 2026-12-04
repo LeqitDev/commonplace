@@ -40,7 +40,7 @@ extension InkDocument {
 		}
 		guard let b else { return nil }
 		return InkClip(
-			strokes: copied.map { InkCoding.encode($0, pen: settings) }, items: its,
+			strokes: copied.map { InkCoding.encode($0) }, items: its,
 			box: [Double(b.lo.x), Double(b.lo.y), Double(b.hi.x - b.lo.x), Double(b.hi.y - b.lo.y)])
 	}
 
@@ -85,7 +85,7 @@ extension InkDocument {
 			let regions = gridRegions()
 			for s in clip.strokes {
 				guard let st = InkCoding.decode(s) else { continue }
-				var copy = DocStroke(id: newId(), samples: st.samples, t: st.t.then(m), color: st.color, z: newZ())
+				var copy = DocStroke(id: newId(), samples: st.samples, t: st.t.then(m), color: st.color, pen: InkPen(st.pen), z: newZ())
 				copy.on = st.on.flatMap { renamed[$0] } ?? owner(of: copy, regions: regions)
 				strokes.append(copy)
 				ids.append(copy.id)

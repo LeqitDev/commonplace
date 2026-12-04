@@ -1,8 +1,8 @@
-// Ink lab (docs/native_swift.md §4a), now the start of the note editor: our engine full screen,
-// a floating tool palette at the bottom (tools, the pen's colours or the eraser's options, undo
-// and redo), and a small top bar (Add, save, and a "⋯" menu with the rest: open, pen settings,
-// fingers draw, stats, 100 %, clear). Results of saving, undo by gesture and zooming show briefly
-// in a pill under the bar.
+// Ink lab (docs/native_swift.md §4a), now the start of the note editor: our engine full screen
+// under one top bar in Liquid Glass: Close and undo/redo on the left, the tools and the active
+// tool's options in the middle, Add, save and a "⋯" menu with the rest (open, pen settings,
+// fingers draw, stats, 100 %, clear) on the right. Results of saving, copying, undo by gesture and
+// zooming show briefly in a glass pill under the bar.
 import CommonplaceKit
 import PhotosUI
 import SwiftUI
@@ -89,13 +89,13 @@ final class LabModel {
 		do { report(try await LabSync.save(ink.doc, server: server)) } catch { report(error.localizedDescription) }
 	}
 
-	/// The note's strokes and items, with the items' files (one that can't be fetched leaves its
-	/// page white); returns the strokes' pen.
-	func open(server: String) async -> PenSettings? {
+	/// The note's strokes (each with its own pen) and items, with the items' files (one that can't
+	/// be fetched leaves its page white).
+	func open(server: String) async {
 		syncing = true
 		defer { syncing = false }
 		do {
-			let (strokes, items, pen) = try await LabSync.open(server: server)
+			let (strokes, items) = try await LabSync.open(server: server)
 			var files: [String: Bool] = [:]  // file id → is a PDF
 			for item in items {
 				switch item.content {
@@ -107,10 +107,8 @@ final class LabModel {
 			let missing = await fetch(files, server: server)
 			ink.open(strokes, items: items)
 			report("Opened \(strokes.count) strokes and \(items.count) items" + (missing > 0 ? " (\(missing) files missing)." : "."))
-			return pen
 		} catch {
 			report(error.localizedDescription)
-			return nil
 		}
 	}
 
@@ -223,10 +221,8 @@ struct InkLab: View {
 				eraserMode: model.eraserMode, eraserSize: model.eraserSize, lassoObjects: model.lassoObjects
 			)
 			.ignoresSafeArea(edges: .bottom)
-			.overlay(alignment: .bottom) { ToolPalette(model: model, settings: $settings).padding(.bottom, 24) }
 			.overlay(alignment: .top) { pill }
 			.overlay(alignment: .topLeading) { if showStats { stats } }
-			.navigationTitle("Ink lab")
 			.navigationBarTitleDisplayMode(.inline)
 			.toolbar { toolbar }
 			.onChange(of: settings) { _, s in InkLab.save(s) }
@@ -260,6 +256,14 @@ struct InkLab: View {
 		ToolbarItem(placement: .topBarLeading) {
 			Button("Close") { dismiss() }
 		}
+		ToolbarSpacer(.fixed, placement: .topBarLeading)
+		ToolbarItemGroup(placement: .topBarLeading) {
+			Button("Undo", systemImage: "arrow.uturn.backward") { model.undo() }
+			Button("Redo", systemImage: "arrow.uturn.forward") { model.redo() }
+		}
+		// the tools draw their own glass (two groups that the active tool's options join)
+		ToolbarItem(placement: .principal) { ToolGroups(model: model, settings: $settings) }
+			.sharedBackgroundVisibility(.hidden)
 		ToolbarItemGroup(placement: .topBarTrailing) {
 			Menu {
 				Button("PDF from notes…", systemImage: "doc.richtext") { pickingNotesPdf = true }
@@ -275,7 +279,7 @@ struct InkLab: View {
 			}
 			.disabled(model.syncing)
 			Menu {
-				Button("Open “Ink lab” note", systemImage: "icloud.and.arrow.down") { Task { await open() } }
+				Button("Open “Ink lab” note", systemImage: "icloud.and.arrow.down") { Task { await model.open(server: server) } }
 				Divider()
 				Button("Pen settings…", systemImage: "slider.horizontal.3") { editing = true }
 				Toggle("Fingers draw", systemImage: "hand.draw", isOn: $fingers)
@@ -295,15 +299,6 @@ struct InkLab: View {
 		}
 	}
 
-	/// Opens the note; the lab draws with the pen it was saved with (colour kept).
-	private func open() async {
-		guard var pen = await model.open(server: server) else { return }
-		pen.color = settings.color
-		pen.prediction = settings.prediction
-		settings = pen
-		preset = ""
-	}
-
 	private var pill: some View {
 		Group {
 			if let t = model.toast {
@@ -311,8 +306,7 @@ struct InkLab: View {
 					.font(.footnote.monospacedDigit())
 					.padding(.horizontal, 12)
 					.padding(.vertical, 6)
-					.background(.regularMaterial, in: .capsule)
-					.overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
+					.glassEffect(.regular, in: .capsule)
 					.padding(.top, 10)
 					.transition(.opacity)
 			}
@@ -333,7 +327,7 @@ struct InkLab: View {
 			.foregroundStyle(.secondary)
 			.padding(.horizontal, 10)
 			.padding(.vertical, 6)
-			.background(.regularMaterial, in: .capsule)
+			.glassEffect(.regular, in: .capsule)
 			.padding(12)
 			.allowsHitTesting(false)
 	}
@@ -352,13 +346,14 @@ struct InkLab: View {
 	}
 }
 
-/// The floating tools: pen, eraser, select, insert space; then the active tool's options (the pen's
-/// colours, the eraser's kind and size, what the lasso takes); then undo and redo. Monochrome: the
-/// active tool is a filled ink circle. The pen's width is in Pen settings, since it shapes all ink
-/// on the page (strokes keep only their colour).
-private struct ToolPalette: View {
+/// The tools in the middle of the top bar, in Liquid Glass: pen, eraser, select, insert space
+/// (the active one an ink circle), then as a second group the active tool's options (the pen's
+/// colours, the eraser's kind and size, what the lasso takes); the groups flow into each other as
+/// the options change. The pen's width and shape are in Pen settings (they apply to new strokes).
+private struct ToolGroups: View {
 	@Bindable var model: LabModel
 	@Binding var settings: PenSettings
+	@Namespace private var glass
 
 	private static let tools: [(InkTool, String, String)] = [
 		(.pen, "pencil.tip", "Pen"), (.eraser, "eraser", "Eraser"), (.lasso, "lasso", "Select"),
@@ -367,32 +362,34 @@ private struct ToolPalette: View {
 	private static let eraserSizes: [Float] = [5, 10, 20]
 
 	var body: some View {
-		HStack(spacing: 2) {
-			ForEach(Self.tools, id: \.0) { tool, icon, name in
-				Button { model.setTool(tool) } label: {
-					Image(systemName: icon)
-						.font(.system(size: 17, weight: .medium))
-						.frame(width: 40, height: 40)
-						.foregroundStyle(model.tool == tool ? Color(.systemBackground) : Color.secondary)
-						.background(Circle().fill(model.tool == tool ? Color.primary : .clear))
+		GlassEffectContainer(spacing: 10) {
+			HStack(spacing: 10) {
+				HStack(spacing: 0) {
+					ForEach(Self.tools, id: \.0) { tool, icon, name in
+						Button { model.setTool(tool) } label: {
+							Image(systemName: icon)
+								.font(.system(size: 16, weight: .medium))
+								.frame(width: 36, height: 36)
+								.foregroundStyle(model.tool == tool ? Color(.systemBackground) : Color.primary)
+								.background(Circle().fill(model.tool == tool ? Color.primary : .clear))
+								.contentShape(Circle())
+						}
+						.accessibilityLabel(name)
+					}
 				}
-				.accessibilityLabel(name)
+				.padding(4)
+				.glassEffect(.regular.interactive(), in: .capsule)
+				.glassEffectID("tools", in: glass)
+				if model.tool != .space {
+					HStack(spacing: 0) { options }
+						.padding(4)
+						.glassEffect(.regular.interactive(), in: .capsule)
+						.glassEffectID("options", in: glass)
+				}
 			}
-			if model.tool != .space {
-				separator
-				options
-			}
-			separator
-			plain("arrow.uturn.backward", "Undo") { model.undo() }
-			plain("arrow.uturn.forward", "Redo") { model.redo() }
 		}
 		.buttonStyle(.plain)
-		.padding(.horizontal, 6)
-		.padding(.vertical, 5)
-		.background(.regularMaterial, in: .capsule)
-		.overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
-		.shadow(color: .black.opacity(0.12), radius: 14, y: 4)
-		.animation(.easeOut(duration: 0.15), value: model.tool)
+		.animation(.easeOut(duration: 0.2), value: model.tool)
 	}
 
 	@ViewBuilder private var options: some View {
@@ -402,10 +399,11 @@ private struct ToolPalette: View {
 				Button { settings.color = c } label: {
 					Circle()
 						.fill(Color(InkColors.ui(c, opaque: true)))
-						.frame(width: 20, height: 20)
-						.padding(4)
+						.frame(width: 18, height: 18)
+						.padding(3)
 						.overlay(Circle().strokeBorder(Color.primary, lineWidth: settings.color == c ? 1.5 : 0))
-						.frame(width: 36, height: 40)
+						.frame(width: 32, height: 36)
+						.contentShape(Rectangle())
 				}
 				.accessibilityLabel(name)
 			}
@@ -417,9 +415,10 @@ private struct ToolPalette: View {
 					Circle()
 						.strokeBorder(Color.primary.opacity(0.7), lineWidth: 1.2)
 						.frame(width: CGFloat(6 + r * 0.6), height: CGFloat(6 + r * 0.6))
-						.frame(width: 32, height: 32)
-						.background(Circle().fill(Color.primary.opacity(model.eraserSize == r ? 0.1 : 0)))
-						.frame(width: 34, height: 40)
+						.frame(width: 30, height: 30)
+						.background(Circle().fill(Color.primary.opacity(model.eraserSize == r ? 0.12 : 0)))
+						.frame(width: 32, height: 36)
+						.contentShape(Rectangle())
 				}
 				.accessibilityLabel("Eraser size \(Int(r * 2)) pt")
 			}
@@ -431,17 +430,6 @@ private struct ToolPalette: View {
 		}
 	}
 
-	private var separator: some View {
-		Rectangle().fill(Color.primary.opacity(0.12)).frame(width: 1, height: 22).padding(.horizontal, 6)
-	}
-
-	private func plain(_ icon: String, _ name: String, _ action: @escaping () -> Void) -> some View {
-		Button(action: action) {
-			Image(systemName: icon).font(.system(size: 16, weight: .medium)).foregroundStyle(.secondary).frame(width: 38, height: 40)
-		}
-		.accessibilityLabel(name)
-	}
-
 	private func chip(_ title: String, _ on: Bool, _ action: @escaping () -> Void) -> some View {
 		Button(action: action) {
 			Text(title)
@@ -449,8 +437,9 @@ private struct ToolPalette: View {
 				.foregroundStyle(on ? Color.primary : Color.secondary)
 				.padding(.horizontal, 10)
 				.frame(height: 30)
-				.background(Capsule().fill(Color.primary.opacity(on ? 0.1 : 0)))
-				.frame(height: 40)
+				.background(Capsule().fill(Color.primary.opacity(on ? 0.12 : 0)))
+				.frame(height: 36)
+				.contentShape(Rectangle())
 		}
 	}
 }
@@ -492,8 +481,7 @@ private struct NotesPdfList: View {
 	}
 }
 
-/// The pen's shape, for all ink on the page: a preset, then every setting as a slider (changing
-/// one redraws all strokes with it).
+/// The pen of new strokes: a preset, then every setting as a slider (drawn strokes keep theirs).
 private struct SettingsForm: View {
 	@Binding var settings: PenSettings
 	/// The preset the settings came from ("" once a setting changed).
@@ -506,6 +494,8 @@ private struct SettingsForm: View {
 					if preset.isEmpty { Text("Custom").tag("") }
 					ForEach(PenSettings.presets, id: \.name) { Text($0.name).tag($0.name) }
 				}
+			} footer: {
+				Text("Applies to new strokes; what is drawn keeps its pen.")
 			}
 			Section {
 				slider("Width", \.width, 0.5...12, "%.1f pt")
@@ -570,6 +560,7 @@ private struct InkHost: UIViewRepresentable {
 		c.onZoom = { [model] z in model.zoomed(z) }
 		c.onUndo = { [model] in model.undo(said: true) }
 		c.onRedo = { [model] in model.redo(said: true) }
+		c.onNotice = { [model] t in model.flash(t) }
 		let args = ProcessInfo.processInfo.arguments
 		if args.contains("-labReplay") {
 			DispatchQueue.main.asyncAfter(deadline: .now() + 1) { v.replay() }

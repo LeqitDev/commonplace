@@ -301,7 +301,7 @@ private func fixtureDoc() -> (InkDocument, [PenSettings]) {
 	c.prediction = false
 	pens.append(c)
 	let doc = InkDocument()
-	var list: [(samples: [InkSample], t: Affine, color: [Float], z: Int?, on: String?)] = []
+	var list: [(samples: [InkSample], t: Affine, color: [Float], pen: InkPen?, z: Int?, on: String?)] = []
 	for k in 0..<3 {
 		let n = 90 + k * 30
 		let samples = (0..<n).map { i -> InkSample in
@@ -314,7 +314,7 @@ private func fixtureDoc() -> (InkDocument, [PenSettings]) {
 				t: t)
 		}
 		let t: Affine = k == 2 ? Affine.rotate(0.3, about: SIMD2(150, 220)).then(.scale(1.5, about: .zero)) : .identity
-		list.append((InkCoding.quantized(samples), t, k == 1 ? [0.1, 0.25, 0.75, 1] : [0.08, 0.08, 0.1, 1], nil, nil))
+		list.append((InkCoding.quantized(samples), t, k == 1 ? [0.1, 0.25, 0.75, 1] : [0.08, 0.08, 0.1, 1], InkPen(pens[k]), nil, nil))
 	}
 	doc.load(list)
 	return (doc, pens)
@@ -331,7 +331,7 @@ private func fixtureURL(_ name: String) -> URL {
 /// `UPDATE_INK_FIXTURES=1 ./test.sh` writes them; otherwise they are checked.
 @Test func ownStrokesMatchTheSharedFixture() throws {
 	let (doc, pens) = fixtureDoc()
-	let stored = zip(doc.strokes, pens).map { InkCoding.encode($0, pen: $1) }
+	let stored = doc.strokes.map { InkCoding.encode($0) }
 	let tile = InkTile(strokes: stored)
 	let expected: [[[Double]]] = stored.map { s in
 		let d = InkCoding.decode(s)!
@@ -356,20 +356,20 @@ private func fixtureURL(_ name: String) -> URL {
 @Test func ownStrokesRoundTrip() {
 	let (doc, pens) = fixtureDoc()
 	for (st, pen) in zip(doc.strokes, pens) {
-		let s = InkCoding.encode(st, pen: pen)
+		let s = InkCoding.encode(st)
 		let d = InkCoding.decode(s)!
 		#expect(d.samples == st.samples)  // quantized samples survive exactly
 		#expect(d.color.enumerated().allSatisfy { abs($1 - st.color[$0]) < 0.003 })
 		#expect(d.pen.width == pen.width && d.pen.spline == pen.spline && d.pen.taperEnd == pen.taperEnd)
 		#expect(abs(d.t.a - st.t.a) < 1e-5 && abs(d.t.tx - st.t.tx) < 1e-3)
 		// same stroke, same id; another colour, another id
-		#expect(InkCoding.encode(st, pen: pen).id == s.id)
+		#expect(InkCoding.encode(st).id == s.id)
 		var other = st
 		other.color = [1, 0, 0, 1]
-		#expect(InkCoding.encode(other, pen: pen).id != s.id)
+		#expect(InkCoding.encode(other).id != s.id)
 		// the tile box covers the drawn shape
 		let b = Tiles.box(s)
-		for p in doc.shape(st.id) where pen == doc.settings {
+		for p in doc.shape(st.id) {
 			#expect(Double(p.p.x) >= b.x && Double(p.p.x) <= b.x + b.w)
 		}
 	}
@@ -395,12 +395,12 @@ private func fixtureURL(_ name: String) -> URL {
 	doc.eraseCut(at: SIMD2(13.5, 5), radius: 2)  // cuts the moved one in two
 	#expect(doc.strokes.filter { $0.z == za }.count == 2)
 	// saved and opened shuffled: the order comes back
-	let stored = doc.strokes.map { InkCoding.encode($0, pen: doc.settings) }
+	let stored = doc.strokes.map { InkCoding.encode($0) }
 	#expect(stored.map(\.z) == doc.strokes.map(\.z))
 	let back = InkDocument(settings: plainPen())
 	back.load(stored.reversed().map { s in
 		let d = InkCoding.decode(s)!
-		return (d.samples, d.t, d.color, d.z, d.on)
+		return (d.samples, d.t, d.color, InkPen(d.pen), d.z, d.on)
 	})
 	#expect(back.strokes.map(\.z) == doc.strokes.map(\.z))
 	#expect(back.strokes.map(\.color) == doc.strokes.map(\.color))
@@ -440,12 +440,12 @@ private func fixtureURL(_ name: String) -> URL {
 }
 
 @Test func strokeOwnerRoundTripsAndChangesTheId() {
-	let st = DocStroke(id: 1, samples: row(5, at: .zero), t: .identity, color: [0, 0, 0, 1], z: 3, on: "p1")
-	let a = InkCoding.encode(st, pen: plainPen())
+	let st = DocStroke(id: 1, samples: row(5, at: .zero), t: .identity, color: [0, 0, 0, 1], pen: InkPen(plainPen()), z: 3, on: "p1")
+	let a = InkCoding.encode(st)
 	var free = st
 	free.on = nil
 	#expect(a.on == "p1" && InkCoding.decode(a)?.on == "p1")
-	#expect(InkCoding.encode(free, pen: plainPen()).id != a.id)
+	#expect(InkCoding.encode(free).id != a.id)
 }
 
 private func pages(_ n: Int, w: Double = 100, h: Double = 140) -> [GridPage] {
@@ -534,7 +534,7 @@ private func gridDoc(space0: Double = 0) -> InkDocument {
 extension InkDocument {
 	/// Stand-in for `setLayout`: the same pages with `beside` switched, the strokes kept.
 	fileprivate func setBeside(_ on: Bool) {
-		let list = strokes.map { (samples: $0.samples, t: $0.t, color: $0.color, z: Optional($0.z), on: $0.on) }
+		let list = strokes.map { (samples: $0.samples, t: $0.t, color: $0.color, pen: Optional($0.pen), z: Optional($0.z), on: $0.on) }
 		load(
 			list,
 			items: items.map { item in
@@ -914,4 +914,51 @@ fileprivate extension InkItem {
 	#expect(doc.pages(gid).count == 3)
 	doc.undo()
 	#expect(doc.items == items && doc.strokes == strokes)
+}
+
+// MARK: a pen per stroke
+
+private func widePen() -> PenSettings {
+	var pen = plainPen()
+	pen.width = 8
+	return pen
+}
+
+@Test func changingThePenLeavesDrawnStrokesAsTheyWere() {
+	let doc = InkDocument(settings: plainPen())
+	let thin = doc.add(row(10, at: .zero), color: [0, 0, 0, 1])
+	let before = doc.shape(thin)
+	doc.settings = widePen()
+	#expect(doc.shape(thin) == before)
+	let wide = doc.add(row(10, at: SIMD2(0, 40)), color: [0, 0, 0, 1])
+	#expect(doc.strokes.last?.pen == InkPen(widePen()))
+	#expect(doc.shape(wide)[3].r > before[3].r * 2)
+	// edits keep each stroke's pen: a cut, a move, a recolour, a copy
+	doc.eraseCut(at: SIMD2(13.5, 0), radius: 2)
+	#expect(doc.strokes.filter { $0.pen == InkPen(plainPen()) }.count == 2)
+	let moved = doc.transform([wide], by: .translate(SIMD2(5, 5)))
+	let recoloured = doc.recolor(moved, [1, 0, 0, 1])
+	let copies = doc.duplicate(recoloured, offset: SIMD2(1, 1))
+	#expect(doc.strokes.first { $0.id == copies[0] }?.pen == InkPen(widePen()))
+}
+
+@Test func strokesKeepTheirPensThroughSavingAndPasting() throws {
+	// rounded as the app stores them, so the shapes after saving are the same
+	let doc = InkDocument(settings: plainPen())
+	doc.add(InkCoding.quantized(row(10, at: .zero)), color: [0, 0, 0, 1])
+	doc.settings = widePen()
+	doc.add(InkCoding.quantized(row(10, at: SIMD2(0, 40))), color: [0, 0, 0, 1])
+	let pens = doc.strokes.map(\.pen)
+	// saved as tiles and opened again (with yet another current pen)
+	let back = InkDocument(settings: PenSettings())
+	back.load(InkCoding.tiles(doc).values.flatMap(\.strokes).map { s in
+		let d = InkCoding.decode(s)!
+		return (d.samples, d.t, d.color, InkPen(d.pen), d.z, d.on)
+	})
+	#expect(back.strokes.map(\.pen) == pens)
+	#expect(back.strokes.map { back.shape($0.id) } == doc.strokes.map { doc.shape($0.id) })
+	// copied and pasted
+	let clip = try #require(doc.clip(doc.strokes.map(\.id)))
+	let (pasted, _) = back.paste(clip, at: SIMD2(500, 500))
+	#expect(pasted.compactMap { id in back.strokes.first { $0.id == id }?.pen } == pens)
 }

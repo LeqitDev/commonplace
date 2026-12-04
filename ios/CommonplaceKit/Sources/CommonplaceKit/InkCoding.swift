@@ -66,7 +66,7 @@ public enum InkCoding {
 
 	/** A document stroke as stored. Its id is a hash of what is stored, so an unchanged stroke
 	 * keeps it (and its tile keeps its content id) across saves and reloads. */
-	public static func encode(_ st: DocStroke, pen: PenSettings) -> InkStroke {
+	public static func encode(_ st: DocStroke) -> InkStroke {
 		let t0 = st.samples.first?.t ?? 0
 		var samples: [Double] = []
 		samples.reserveCapacity(st.samples.count * InkStroke.sampleSize)
@@ -94,7 +94,7 @@ public enum InkCoding {
 		mix(UInt64(bitPattern: Int64(st.z)))
 		for b in (st.on ?? "").utf8 { mix(UInt64(b)) }
 		return InkStroke(
-			id: "cp-" + String(h, radix: 36), ink: "cp", color: color, t: m, pts: [], samples: samples, pen: InkPen(pen),
+			id: "cp-" + String(h, radix: 36), ink: "cp", color: color, t: m, pts: [], samples: samples, pen: st.pen,
 			z: st.z, on: st.on)
 	}
 
@@ -114,6 +114,6 @@ public enum InkCoding {
 
 	/** The document's strokes in tiles, ready to upload (`Tiles.data`/`Tiles.id` per tile). */
 	public static func tiles(_ doc: InkDocument) -> [String: InkTile] {
-		Tiles.bucket(doc.strokes.map { encode($0, pen: doc.settings) })
+		Tiles.bucket(doc.strokes.map { encode($0) })
 	}
 }
