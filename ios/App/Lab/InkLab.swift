@@ -68,7 +68,7 @@ final class LabModel {
 			}
 			var missing = 0
 			for (f, pdf) in files {
-				guard let data = try? await LabFiles.data(f, server: server) else {
+				guard let data = try? await LabFiles.data(f, kind: pdf ? .pdf : .image, server: server) else {
 					missing += 1
 					continue
 				}
@@ -99,7 +99,7 @@ final class LabModel {
 	/// A PDF of the notes tree, by its file id.
 	func addPdf(notes file: FileMeta, server: String) async {
 		await adding {
-			let data = try await LabFiles.data(file.id, server: server)
+			let data = try await LabFiles.data(file.id, kind: .pdf, server: server)
 			return ink.addPdf(file.id, data: data) == nil ? "“\(file.name)” isn't a PDF." : nil
 		}
 	}
@@ -464,6 +464,8 @@ private struct InkHost: UIViewRepresentable {
 			DispatchQueue.main.asyncAfter(deadline: .now() + 1) { v.stress(setCamera: { [c] cam in c.setCamera(cam) }) }
 		} else if args.contains("-labPdfStress") {
 			DispatchQueue.main.asyncAfter(deadline: .now() + 1) { v.stress(pdf: true, setCamera: { [c] cam in c.setCamera(cam) }) }
+		} else if args.contains("-labPdfOverview") {
+			DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { v.pdfOverview(show: { [c] cam in c.show(cam) }) }
 		} else if args.contains("-labPdfDemo") {
 			// the lasso with objects, for the selection steps
 			model.setTool(.lasso)

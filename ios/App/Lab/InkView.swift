@@ -900,6 +900,52 @@ final class InkView: UIView {
 		}
 	}
 
+	/// `-labPdfOverview`: 60 pages in 6 columns, zoomed out to fit (at least 10 %, the scroll view's least); then a walk over every page at
+	/// 100 % (each gets the highest base level), then the overview again. Prints the cache's resident
+	/// bytes after each phase and the most it held at any time (budget 256 MB).
+	func pdfOverview(show: @escaping (Camera) -> Void) {
+		let gid = placeDemoPdf(pages: 60)
+		var grid = PdfLayout.grid(cols: 6)
+		grid.gap = 24
+		doc.setLayout(gid, grid)
+		changed()
+		let all = doc.pages(gid)
+		let boxes = all.map { doc.rect($0) }
+		let lo = boxes.map(\.lo).reduce(SIMD2(repeating: .infinity), simd_min)
+		let hi = boxes.map(\.hi).reduce(SIMD2(repeating: -.infinity), simd_max)
+		let size = SIMD2(Float(bounds.width), Float(bounds.height))
+		let zoom = max(Double(simd_reduce_min(size / (hi - lo))) * 0.96, 0.1)
+		let fit = Camera(zoom: zoom, translate: SIMD2(Double(size.x), Double(size.y)) / 2 - SIMD2((lo + hi) / 2) * zoom)
+		var peak = 0
+		Task { @MainActor [weak self] in
+			guard let self else { return }
+			func mb(_ b: Int) -> String { String(format: "%.1f MB", Double(b) / 1_048_576) }
+			@MainActor func wait(_ s: Double) async {
+				let end = CACurrentMediaTime() + s
+				while CACurrentMediaTime() < end {
+					peak = max(peak, self.pages.residentBytes)
+					try? await Task.sleep(for: .milliseconds(20))
+				}
+			}
+			@MainActor func report(_ phase: String) {
+				let seen = boxes.filter { $0.intersects(self.shownBox) }.count
+				print("LAB pdf overview \(phase): \(seen) pages in view, \(self.pages.residentCount) textures, \(mb(self.pages.residentBytes)) resident, peak so far \(mb(peak)) (\(peak) of \(256 << 20) bytes)")
+			}
+			show(fit)
+			print("LAB pdf overview: \(all.count) pages at \(String(format: "%.0f", self.camera.zoom * 100)) %")
+			await wait(3)
+			report("1 (zoomed out)")
+			for (i, b) in boxes.enumerated() {
+				show(Camera(zoom: 1, translate: SIMD2(20, 20) - SIMD2(b.lo)))
+				await wait(i == 0 ? 0.4 : 0.15)
+			}
+			report("2 (every page at 100 %)")
+			show(fit)
+			await wait(4)
+			report("3 (zoomed out again)")
+		}
+	}
+
 	/// The page steps of `-labPdfDemo`, through the same paths as touches, 2.5 s apart (for
 	/// screenshots; each prints a "LAB pdf step" line): a blue note beside page 3, left of it; page 3
 	/// tapped with the lasso and dragged onto page 1 (a pause a third of the way); two columns and "Own row" on
@@ -1614,6 +1660,7 @@ final class InkView: UIView {
 			let px = sel ? pxPerPt * selT.scale : pxPerPt
 			for (t, rect) in pages.layers(for: item, pxPerPt: px, visible: view) { quad(t, rect) }
 		}
+		pages.endFrame()
 	}
 
 	/// One frame: the paper, the items, the runs of the tiles in drawing order, then the overlays.

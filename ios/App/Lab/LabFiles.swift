@@ -1,6 +1,7 @@
 // Ink lab: the files of the note's items (PDFs, images) on the server. A file's content never
 // changes under its id (an upload gets a new one), so a download is kept in Caches/lab-files/<id>
-// and an upload goes there too. PDFs added from Files are uploaded into the notes tree (Unfiled:
+// and an upload goes there too. Only what reads as the expected kind is kept (a login page served
+// with 200 isn't a file), and a kept copy that doesn't read any more is fetched again. PDFs added from Files are uploaded into the notes tree (Unfiled:
 // the lab note has no project or folder), images as plain files.
 import CommonplaceKit
 import Foundation
@@ -18,15 +19,34 @@ enum LabFiles {
 
 	private static func keep(_ data: Data, _ fileId: String) {
 		try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-		try? data.write(to: cached(fileId))
+		try? data.write(to: cached(fileId), options: .atomic)
 	}
 
-	/// The file's content: from the cache, else `GET /files/<id>` (then cached).
-	static func data(_ fileId: String, server: String) async throws -> Data {
-		if let d = try? Data(contentsOf: cached(fileId)) { return d }
+	enum Kind { case pdf, image }
+
+	/// Whether `data` reads as a PDF (with pages) or an image.
+	static func valid(_ data: Data, _ kind: Kind) -> Bool {
+		switch kind {
+		case .pdf: return PageCache.pageSizes(data) != nil
+		case .image:
+			guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
+			return CGImageSourceGetType(src) != nil && CGImageSourceGetCount(src) > 0
+		}
+	}
+
+	/// The file's content: from the cache, else `GET /files/<id>` (then cached). Throws if what
+	/// comes back isn't a `kind` (a web page: the login's, most likely).
+	static func data(_ fileId: String, kind: Kind, server: String) async throws -> Data {
+		let copy = cached(fileId)
+		if let d = try? Data(contentsOf: copy) {
+			if valid(d, kind) { return d }
+			try? FileManager.default.removeItem(at: copy)  // broken: fetched again
+		}
 		let base = try LabSync.base(server)
 		await LabSync.cookies()
-		let (d, _) = try await LabSync.send(URLRequest(url: base.appending(path: "files/\(fileId)")), "GET file")
+		let (d, res) = try await LabSync.response(URLRequest(url: base.appending(path: "files/\(fileId)")), "GET file")
+		let type = (res?.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+		guard !type.hasPrefix("text/html"), valid(d, kind) else { throw LabSync.Failure.notFile("GET file") }
 		keep(d, fileId)
 		return d
 	}

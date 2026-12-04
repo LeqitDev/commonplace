@@ -16,11 +16,12 @@ enum LabSync {
 	static let noteId = "ink-lab"
 
 	enum Failure: LocalizedError {
-		case noServer, status(Int, String)
+		case noServer, status(Int, String), notFile(String)
 		var errorDescription: String? {
 			switch self {
 			case .noServer: "Set the server in the spike's Login test first."
 			case .status(let code, let what): "\(what) → HTTP \(code) (not logged in?)"
+			case .notFile(let what): "\(what) → not the file (a login page? not logged in?)"
 			}
 		}
 	}
@@ -57,10 +58,17 @@ enum LabSync {
 
 	@discardableResult
 	static func send(_ req: URLRequest, _ what: String, allow: Set<Int> = []) async throws -> (Data, Int) {
+		let (data, res) = try await response(req, what, allow: allow)
+		return (data, res?.statusCode ?? 0)
+	}
+
+	/// `send` with the whole response (its headers).
+	static func response(_ req: URLRequest, _ what: String, allow: Set<Int> = []) async throws -> (Data, HTTPURLResponse?) {
 		let (data, res) = try await URLSession.shared.data(for: req)
-		let code = (res as? HTTPURLResponse)?.statusCode ?? 0
+		let http = res as? HTTPURLResponse
+		let code = http?.statusCode ?? 0
 		guard (200..<300).contains(code) || allow.contains(code) else { throw Failure.status(code, what) }
-		return (data, code)
+		return (data, http)
 	}
 
 	private static func note(_ base: URL) async throws -> Note? {
@@ -74,9 +82,11 @@ enum LabSync {
 		await cookies()
 		let existing = try await note(base)
 		let had = existing?.ink?.tiles ?? [:]
+		// the tiles and the items of one moment (the document may change while uploads run)
+		let (inked, items, strokes) = (InkCoding.tiles(doc), doc.items, doc.strokes.count)
 		var tiles: [String: String] = [:]
 		var uploaded = 0
-		for (key, tile) in InkCoding.tiles(doc) {
+		for (key, tile) in inked {
 			let data = try Tiles.data(tile)
 			let id = Tiles.id(note: noteId, data: data)
 			tiles[key] = id
@@ -89,12 +99,12 @@ enum LabSync {
 			req.httpMethod = "POST"
 			req.setValue("application/json", forHTTPHeaderField: "Content-Type")
 			req.httpBody = try JSONEncoder().encode(
-				NewNote(id: noteId, title: "Ink lab", type: "ink", ink: InkDoc(items: doc.items, tiles: tiles)))
+				NewNote(id: noteId, title: "Ink lab", type: "ink", ink: InkDoc(items: items, tiles: tiles)))
 			_ = try await send(req, "POST note")
 		} else if var current = existing {
 			for attempt in 0..<2 {
 				var ink = current.ink ?? InkDoc()
-				ink.items = doc.items
+				ink.items = items
 				ink.tiles = tiles
 				var req = URLRequest(url: base.appending(path: "api/notes/\(noteId)"))
 				req.httpMethod = "PATCH"
@@ -113,7 +123,7 @@ enum LabSync {
 			req.httpMethod = "DELETE"
 			_ = try? await send(req, "DELETE tile", allow: [404])
 		}
-		return "Saved \(doc.strokes.count) strokes in \(tiles.count) tiles (\(uploaded) uploaded) and \(doc.items.count) items to \(base.appending(path: "notes/\(noteId)"))"
+		return "Saved \(strokes) strokes in \(tiles.count) tiles (\(uploaded) uploaded) and \(items.count) items to \(base.appending(path: "notes/\(noteId)"))"
 	}
 
 	/// The note's own-engine strokes (in drawing order once loaded: `InkDocument.load` sorts by

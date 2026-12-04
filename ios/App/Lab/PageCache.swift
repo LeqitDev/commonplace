@@ -2,15 +2,20 @@
 // blocks a frame: CoreGraphics draws on a serial background queue (which owns the CGPDFDocuments
 // and image sources), the texture is filled there, and the view gets a frame when it arrived.
 // Until then an item shows white (a page) or nothing (an image).
-// - A page's base texture: the whole page at min(2048 / long side, 2) px/pt, mipmapped (zoomed
-//   far out, many texels fall on one pixel). Requested as soon as the page is drawn.
+// - A page's base texture: the whole page, mipmapped, at a level: the px/pt the zoom needs rounded
+//   up to a power of two, at least 256 px on the long side and at most min(2048 / long side, 2)
+//   px/pt. Requested as soon as the page is drawn; a higher level is requested when the zoom needs
+//   it (the page keeps its current one until it arrives), a lower one only while the cache is over
+//   its budget (a zoomed-out overview of pages that were looked at closely before; pages without a
+//   texture wait for those to arrive, so the budget holds).
 // - A sharp texture, when the zoom needs more than the base: the visible part of the page at the
 //   screen's px/pt, aligned to the screen's pixels so its texels fall on pixels. `sharpen` asks for
 //   it once the zoom has settled; it is drawn over the base while the px/pt is within 10 % of it.
 // - An image: one texture, decoded at what the zoom needs (2 × its size on screen, at most the
 //   file's own size and 4096 px); a settled zoom that needs more decodes it again.
 // Textures live in an LRU by bytes; base textures (and images) drawn in the last frame are never
-// evicted.
+// evicted. A job whose page (image) wasn't drawn in a frame finished after it was sent is skipped
+// by the worker (`Shown`): a zoom or pan across many pages doesn't queue up all of them.
 import CommonplaceKit
 import CoreGraphics
 import Foundation
@@ -26,8 +31,21 @@ final class PageCache {
 	private let worker: Worker
 	private var entries: [Key: Entry] = [:]
 	private var bytes = 0
-	/// Requests on their way (base pages and images: one at a time per key).
+	/// Image requests on their way (one at a time per key).
 	private var pending: Set<Key> = []
+	/// The base level requested last per page and not arrived yet (px/pt).
+	private var pendingBase: [Key: Double] = [:]
+	/// The pages among them that go down a level (to get under the budget).
+	private var downs: Set<Key> = []
+	/// The bytes of the base jobs on their way.
+	private var incoming = 0
+	/// Base levels the frame being drawn asks for: higher ones (or a first), and lower ones its
+	/// pages could go down to (with the bytes they have now). Sent at the frame's end.
+	private var wanted: [Job] = []
+	private var above: [(job: Job, has: Int)] = []
+	/// The pages and images drawn in the frame being drawn, published to the worker at its end.
+	private var shownNow: Set<Key> = []
+	private let shown = Shown()
 	/// The sharp request on its way per item: its token and what it will cover.
 	private var pendingSharp: [Key: (token: Int, density: Double, frac: InkBox)] = [:]
 	private var token = 0
@@ -47,7 +65,7 @@ final class PageCache {
 	init(device: MTLDevice, budget: Int = 256 << 20) {
 		self.budget = budget
 		maxImagePx = min(4096, device.supportsFamily(.apple3) ? 16384 : 8192)
-		worker = Worker(device: device)
+		worker = Worker(device: device, shown: shown)
 		worker.deliver = { [weak self] job, r in
 			Task { @MainActor in self?.arrived(job, r) }
 		}
@@ -76,8 +94,46 @@ final class PageCache {
 		}
 	}
 
+	/// What the cache holds, in bytes (for the overview measurement).
+	var residentBytes: Int { bytes }
+	var residentCount: Int { entries.count }
+
 	/// Starts a frame: what `layers` hands out from now on counts as visible.
-	func beginFrame() { generation += 1 }
+	func beginFrame() {
+		generation += 1
+		shownNow = []
+	}
+
+	/// Ends a frame: sends the base levels it asked for and publishes what it drew (what the worker
+	/// still renders). While what the frame drew plus what is on its way would go over the budget,
+	/// pages drawn finer than the zoom needs go down a level first (largest first), and a page
+	/// without a texture waits (white) while some go down, so the room is there when it arrives.
+	func endFrame() {
+		var projected = incoming + entries.values.reduce(0) { $0 + ($1.kind != .sharp && $1.used == generation ? $1.bytes : 0) }
+		let fresh = wanted.reduce(0) { $0 + (entries[$1.key] == nil ? Self.cost($1) : 0) }
+		for (job, has) in above.sorted(by: { $0.has > $1.has }) where projected + fresh > budget {
+			downs.insert(job.key)
+			send(job)
+			projected -= has - Self.cost(job)
+		}
+		for job in wanted where (pendingBase[job.key] ?? 0) < job.density {
+			let has = entries[job.key]?.bytes ?? 0
+			if has == 0 && projected + Self.cost(job) > budget && !downs.isEmpty { continue }
+			send(job)
+			projected += Self.cost(job) - has
+		}
+		(wanted, above) = ([], [])
+		shown.publish(generation, shownNow)
+	}
+
+	private func send(_ job: Job) {
+		pendingBase[job.key] = job.density
+		incoming += Self.cost(job)
+		submit(job)
+	}
+
+	/// A base texture's bytes (mipmapped BGRA).
+	private static func cost(_ job: Job) -> Int { job.width * job.height * 16 / 3 }
 
 	/// What to draw for `item` now, back to front: the base texture over its whole rect, maybe a
 	/// sharper one over part of it. Empty while nothing is ready (the view draws white).
@@ -87,15 +143,24 @@ final class PageCache {
 		case .pdf(let file, let p):
 			var out: [(texture: MTLTexture, rect: InkBox)] = []
 			let base = Key(file: file, page: p.page, kind: .base)
-			if let e = entries[base] {
+			shownNow.insert(base)
+			let have = entries[base]
+			if let e = have {
 				e.used = generation
 				out.append((e.texture, rect))
-			} else if !pending.contains(base) && !missing.contains(file) {
-				pending.insert(base)
-				let s = Self.baseScale(p)
-				submit(
-					Job(key: base, token: 0, file: file, page: p.page, density: s, frac: InkBox(lo: .zero, hi: .one),
-						width: Int((p.w * s).rounded(.up)), height: Int((p.h * s).rounded(.up)), maxPx: 0))
+			}
+			if !missing.contains(file) {
+				let want = Self.baseLevel(p, need: Self.density(item, p, pxPerPt))
+				let asked = pendingBase[base]
+				let job = Job(
+					key: base, token: 0, file: file, page: p.page, density: want, frac: InkBox(lo: .zero, hi: .one),
+					width: Int((p.w * want).rounded(.up)), height: Int((p.h * want).rounded(.up)), maxPx: 0)
+				// higher than what is there or on its way; lower only to get under the budget (`endFrame`)
+				if max(have?.density ?? 0, asked ?? 0) < want * 0.999 {
+					wanted.append(job)
+				} else if asked == nil, let e = have, e.density > want * 1.001 {
+					above.append((job, e.bytes))
+				}
 			}
 			let sharp = Key(file: file, page: p.page, kind: .sharp, item: item.id)
 			if let e = entries[sharp], abs(Self.density(item, p, pxPerPt) / e.density - 1) <= 0.1 {
@@ -105,6 +170,7 @@ final class PageCache {
 			return out
 		case .image(let file):
 			let key = Key(file: file, page: 0, kind: .image)
+			shownNow.insert(key)
 			if let e = entries[key] {
 				e.used = generation
 				return [(e.texture, rect)]
@@ -206,7 +272,34 @@ final class PageCache {
 		var maxPx: Int
 		/// The file's add count when the job was sent (`adds`).
 		var added = 0
+		/// The frame it was sent in (`generation`): skipped once a later frame didn't draw its page.
+		var sent = 0
 		var kind: Kind { key.kind }
+		/// What a frame marks as drawn for it: the page (sharp parts too) or the image.
+		var shownKey: Key { kind == .sharp ? Key(file: file, page: page, kind: .base) : key }
+	}
+
+	/// What the worker made of a job.
+	private nonisolated enum Outcome: Sendable { case done(Result), failed, skipped }
+
+	/// The pages and images the last finished frame drew, for the worker (its own lock).
+	private nonisolated final class Shown: @unchecked Sendable {
+		private let lock = NSLock()
+		private var frame = 0
+		private var keys: Set<Key> = []
+
+		func publish(_ frame: Int, _ keys: Set<Key>) {
+			lock.lock()
+			defer { lock.unlock() }
+			(self.frame, self.keys) = (frame, keys)
+		}
+
+		/// A frame finished after the job was sent, and didn't draw its page.
+		func gone(_ job: Job) -> Bool {
+			lock.lock()
+			defer { lock.unlock() }
+			return frame > job.sent && !keys.contains(job.shownKey)
+		}
 	}
 
 	private nonisolated struct Texture: @unchecked Sendable { let t: MTLTexture }
@@ -222,6 +315,7 @@ final class PageCache {
 	private func submit(_ job: Job) {
 		var job = job
 		job.added = adds[job.file] ?? 0
+		job.sent = generation
 		worker.render(job)
 	}
 
@@ -229,22 +323,38 @@ final class PageCache {
 		submit(Job(key: key, token: 0, file: file, page: 0, density: 0, frac: InkBox(lo: .zero, hi: .one), width: 0, height: 0, maxPx: maxPx))
 	}
 
-	/// A texture arrived. Nil: the file isn't there or can't be drawn; a base page or image job
+	/// A texture arrived. Failed: the file isn't there or can't be drawn; a base page or image job
 	/// sent after the file's latest add marks it missing (asked again once it's added). A failed
-	/// sharp job only drops that sharp part.
-	private func arrived(_ job: Job, _ r: Result?) {
+	/// sharp job only drops that sharp part. Skipped (not on screen any more): asked again when it is.
+	private func arrived(_ job: Job, _ outcome: Outcome) {
 		let key = job.key
-		if key.kind == .sharp {
+		// the base level asked for last (not one it overtook)
+		let latest = key.kind == .base && pendingBase[key] == job.density
+		switch key.kind {
+		case .sharp:
 			// an older request (the zoom moved on): dropped
 			guard pendingSharp[key]?.token == job.token else { return }
 			pendingSharp[key] = nil
-		} else {
+		case .base:
+			incoming -= Self.cost(job)
+			if latest {
+				pendingBase[key] = nil
+				downs.remove(key)
+			}
+		case .image:
 			pending.remove(key)
 		}
-		guard let r else {
+		let r: Result
+		switch outcome {
+		case .done(let done): r = done
+		case .skipped: return
+		case .failed:
 			if key.kind != .sharp && job.added == (adds[key.file] ?? 0) { missing.insert(key.file) }
 			return
 		}
+		// a base level overtaken by a higher one that arrived first: dropped (a lower one asked for
+		// last, to get under the budget, replaces it)
+		if key.kind == .base, !latest, let old = entries[key], job.density < old.density { return }
 		if key.kind == .image { native[key.file] = r.native }
 		if let old = entries[key] { bytes -= old.bytes }
 		entries[key] = Entry(r, used: generation)
@@ -300,8 +410,17 @@ final class PageCache {
 		InkBox(lo: SIMD2(Float(item.x), Float(item.y)), hi: SIMD2(Float(item.x + item.w), Float(item.y + item.h)))
 	}
 
-	/// px per page pt of the base texture.
+	/// px per page pt of the highest base level.
 	private static func baseScale(_ p: PdfPlacement) -> Double { min(2048 / max(p.w, p.h, 1), 2) }
+
+	/// The base level for a page that needs `need` px/pt: the next power of two up, at least 256 px
+	/// on the long side, at most `baseScale`.
+	private static func baseLevel(_ p: PdfPlacement, need: Double) -> Double {
+		let top = baseScale(p)
+		let least = min(256 / max(p.w, p.h, 1), top)
+		let step = need > 0 && need.isFinite ? pow(2, (log2(need) - 1e-9).rounded(.up)) : least
+		return min(max(step, least), top)
+	}
 
 	/// px per page pt the screen needs for this item (its scale on the canvas included).
 	private static func density(_ item: InkItem, _ p: PdfPlacement, _ pxPerPt: Float) -> Double {
@@ -334,12 +453,14 @@ final class PageCache {
 		let device: MTLDevice
 		let commands: MTLCommandQueue
 		let queue = DispatchQueue(label: "ink.pages", qos: .userInitiated)
-		var deliver: (@Sendable (Job, Result?) -> Void)?
+		var deliver: (@Sendable (Job, Outcome) -> Void)?
+		private let shown: Shown
 		private var pdfs: [String: CGPDFDocument] = [:]
 		private var images: [String: CGImageSource] = [:]
 
-		init(device: MTLDevice) {
+		init(device: MTLDevice, shown: Shown) {
 			self.device = device
+			self.shown = shown
 			commands = device.makeCommandQueue()!
 		}
 
@@ -357,7 +478,12 @@ final class PageCache {
 
 		func render(_ job: Job) {
 			queue.async { [self] in
-				deliver?(job, job.kind == .image ? image(job) : page(job))
+				if shown.gone(job) {
+					deliver?(job, .skipped)
+					return
+				}
+				let r = job.kind == .image ? image(job) : page(job)
+				deliver?(job, r.map { .done($0) } ?? .failed)
 			}
 		}
 

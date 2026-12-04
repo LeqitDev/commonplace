@@ -375,7 +375,8 @@ private final class SelectionMenu: UIView {
 			}))
 			var toggles: [UIMenuElement] = []
 			if count == 1, l.layout == .grid, (l.cols ?? l.rows ?? 1) > 1 {
-				toggles.append(UIAction(title: "Own row", state: pdf.alone ? .on : .off) { [weak self] _ in self?.onAlone?() })
+				// a rows grid fills column by column: a page alone gets a column
+				toggles.append(UIAction(title: l.rows != nil ? "Own column" : "Own row", state: pdf.alone ? .on : .off) { [weak self] _ in self?.onAlone?() })
 			}
 			var beside = l
 			beside.beside = l.besideOn ? false : nil
