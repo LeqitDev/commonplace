@@ -869,3 +869,49 @@ fileprivate extension InkItem {
 	doc.undo()
 	#expect(doc.items == items)
 }
+
+// MARK: tap select, copy and paste
+
+@Test func tapPicksTheTopmostStroke() {
+	let doc = InkDocument(settings: plainPen())
+	let below = doc.add(row(5, at: SIMD2(0, 0)), color: [0, 0, 0, 1])
+	let above = doc.add(row(5, at: SIMD2(0, 0)), color: [1, 0, 0, 1])
+	#expect(doc.stroke(at: SIMD2(5, 0), radius: 4) == above)
+	doc.delete([above])
+	#expect(doc.stroke(at: SIMD2(5, 0), radius: 4) == below)
+	#expect(doc.stroke(at: SIMD2(5, 200), radius: 4) == nil)
+}
+
+@Test func pastePlacesACopyCentredWithNewPdfAndOwnInk() throws {
+	let doc = InkDocument(settings: plainPen())
+	let gid = doc.placePdf(fileId: "f", pages: Array(repeating: (100, 140), count: 3), at: .zero)
+	let img = doc.placeImage(fileId: "img", w: 50, h: 50, at: SIMD2(400, 0))
+	doc.add(row(5, at: SIMD2(10, 180)), color: [0, 0, 0, 1])  // on page 1
+	let loose = doc.add(row(5, at: SIMD2(600, 600)), color: [1, 0, 0, 1])
+	// pages 1 and 2 (with page 1's ink), the image, the loose stroke; through JSON like the pasteboard
+	let clip = try #require(doc.clip([loose], items: ["\(gid).1", "\(gid).2", img]))
+	let back = try JSONDecoder().decode(InkClip.self, from: JSONEncoder().encode(clip))
+	#expect(back == clip && clip.strokes.count == 2 && clip.files == ["f": true, "img": false])
+	let (items, strokes) = (doc.items, doc.strokes)
+	let box = clip.box
+	let (newStrokes, newItems) = doc.paste(back, at: SIMD2(2000, 2000))
+	#expect(newStrokes.count == 2 && newItems.count == 3)
+	#expect(Set(newStrokes).isDisjoint(with: strokes.map(\.id)) && Set(newItems).isDisjoint(with: items.map(\.id)))
+	// centred on the point: everything moved by the same offset
+	let d = SIMD2(2000 - (box[0] + box[2] / 2), 2000 - (box[1] + box[3] / 2))
+	let pasted = doc.items.filter { newItems.contains($0.id) }
+	let pages = pasted.compactMap(\.pdf)
+	#expect(pages.count == 2 && Set(pages.map(\.gid)).count == 1 && pages[0].gid != gid)
+	#expect(pages.map(\.page) == [1, 2] && pages.map(\.slot) == [0, 1] && pages.allSatisfy { $0.layout.layout == .free })
+	let page1 = doc.items.first { $0.id == "\(gid).1" }!
+	let copy1 = pasted.first { $0.pdf?.page == 1 }!
+	#expect(abs(copy1.x - (page1.x + d.x)) < 1e-3 && abs(copy1.y - (page1.y + d.y)) < 1e-3)
+	// the page's ink is on the copy of the page, the loose stroke stays loose, on top
+	let copied = doc.strokes.filter { newStrokes.contains($0.id) }
+	#expect(copied.map(\.on) == [copy1.id, nil])
+	#expect(copied.allSatisfy { st in strokes.allSatisfy { $0.z < st.z } })
+	// the original is untouched, and the paste is one undo step
+	#expect(doc.pages(gid).count == 3)
+	doc.undo()
+	#expect(doc.items == items && doc.strokes == strokes)
+}

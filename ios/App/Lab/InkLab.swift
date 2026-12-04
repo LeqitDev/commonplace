@@ -1,9 +1,9 @@
-// Ink lab (docs/native_swift.md): our engine on the left, PencilKit on the right, on the same
-// ruled paper; fingers pan and zoom both. Every pen setting is a slider; changing one redraws all
-// strokes with it, so one can write a line and tune until it feels right. "Copy settings" puts
-// them on the pasteboard as JSON.
+// Ink lab (docs/native_swift.md §4a), now the start of the note editor: our engine full screen,
+// a floating tool palette at the bottom (tools, the pen's colours or the eraser's options, undo
+// and redo), and a small top bar (Add, save, and a "⋯" menu with the rest: open, pen settings,
+// fingers draw, stats, 100 %, clear). Results of saving, undo by gesture and zooming show briefly
+// in a pill under the bar.
 import CommonplaceKit
-import PencilKit
 import PhotosUI
 import SwiftUI
 
@@ -11,10 +11,8 @@ import SwiftUI
 final class LabModel {
 	let canvas = InkCanvas()
 	var ink: InkView { canvas.ink }
-	let pk = PKCanvasView()
-	let paper = RuledPaper()
 	var stats: InkStats?
-	/// Zoom of our side in whole percent (only changes are published).
+	/// Zoom of the view in whole percent (only changes are published).
 	var zoomPercent = 100
 	private(set) var tool = InkTool.pen
 	private var previousTool = InkTool.pen
@@ -39,16 +37,56 @@ final class LabModel {
 		}
 	}
 
-	func redo() { ink.redo() }
+	// MARK: the pill
 
-	/// Save / open the strokes as the server's "Ink lab" note (the line shown after it).
-	var syncMessage: String?
+	/// A short line under the bar (zoom, undo, sync results); fades after a while.
+	private(set) var toast: String?
+	private var toastStamp = 0
+
+	func flash(_ text: String, seconds: Double = 1.5) {
+		toastStamp += 1
+		let stamp = toastStamp
+		toast = text
+		DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+			guard let self, self.toastStamp == stamp else { return }
+			self.toast = nil
+		}
+	}
+
+	func zoomed(_ z: Double) {
+		let p = Int((z * 100).rounded())
+		guard zoomPercent != p else { return }
+		zoomPercent = p
+		flash("\(p) %")
+	}
+
+	/// Buttons undo quietly; the gestures say what they did.
+	func undo(said: Bool = false) {
+		ink.undo()
+		if said { flash("Undo") }
+	}
+
+	func redo(said: Bool = false) {
+		ink.redo()
+		if said { flash("Redo") }
+	}
+
+	// MARK: saving
+
+	/// Save / open the strokes as the server's "Ink lab" note.
 	var syncing = false
+	/// The last sync's result (also flashed), for the `-labSave`/`-labOpen` console lines.
+	var syncMessage: String?
+
+	private func report(_ text: String) {
+		syncMessage = text
+		flash(text, seconds: 4)
+	}
 
 	func save(server: String) async {
 		syncing = true
 		defer { syncing = false }
-		do { syncMessage = try await LabSync.save(ink.doc, server: server) } catch { syncMessage = error.localizedDescription }
+		do { report(try await LabSync.save(ink.doc, server: server)) } catch { report(error.localizedDescription) }
 	}
 
 	/// The note's strokes and items, with the items' files (one that can't be fetched leaves its
@@ -66,21 +104,44 @@ final class LabModel {
 				default: break
 				}
 			}
-			var missing = 0
-			for (f, pdf) in files {
-				guard let data = try? await LabFiles.data(f, kind: pdf ? .pdf : .image, server: server) else {
-					missing += 1
-					continue
-				}
-				if pdf { ink.pages.addPdf(f, data: data) } else { ink.pages.addImage(f, data: data) }
-			}
+			let missing = await fetch(files, server: server)
 			ink.open(strokes, items: items)
-			syncMessage = "Opened \(strokes.count) strokes and \(items.count) items" + (missing > 0 ? " (\(missing) files missing)." : ".")
+			report("Opened \(strokes.count) strokes and \(items.count) items" + (missing > 0 ? " (\(missing) files missing)." : "."))
 			return pen
 		} catch {
-			syncMessage = error.localizedDescription
+			report(error.localizedDescription)
 			return nil
 		}
+	}
+
+	/// Registers the files with the page cache (file id → is a PDF); returns how many couldn't be
+	/// fetched.
+	private func fetch(_ files: [String: Bool], server: String) async -> Int {
+		var missing = 0
+		for (f, pdf) in files {
+			guard let data = try? await LabFiles.data(f, kind: pdf ? .pdf : .image, server: server) else {
+				missing += 1
+				continue
+			}
+			if pdf { ink.pages.addPdf(f, data: data) } else { ink.pages.addImage(f, data: data) }
+		}
+		return missing
+	}
+
+	// MARK: paste
+
+	/// The clip on the pasteboard, centred on `p` (screen points); files of a clip from another
+	/// note are fetched first.
+	func paste(at p: CGPoint, server: String) async {
+		guard let clip = InkPasteboard.read() else { return }
+		let need = clip.files.filter { !ink.pages.has($0.key) }
+		if !need.isEmpty {
+			syncing = true
+			let missing = await fetch(need, server: server)
+			syncing = false
+			if missing > 0 { flash("\(missing) files of the copy couldn't be loaded.", seconds: 4) }
+		}
+		ink.paste(clip, at: p)
 	}
 
 	// MARK: adding
@@ -90,9 +151,9 @@ final class LabModel {
 		syncing = true
 		defer { syncing = false }
 		do {
-			if let failure = try await body() { syncMessage = failure }
+			if let failure = try await body() { report(failure) }
 		} catch {
-			syncMessage = error.localizedDescription
+			report(error.localizedDescription)
 		}
 	}
 
@@ -128,45 +189,15 @@ final class LabModel {
 			return nil
 		}
 	}
-	/// Which side got the last stroke (Undo acts there).
-	var lastPencilKit = false
-	private var pkCount = 0
 
-	func undo() {
-		if lastPencilKit, !pk.drawing.strokes.isEmpty {
-			pk.drawing.strokes.removeLast()
-		} else {
-			ink.undo()
-		}
-	}
-
+	/// Removes all ink (one undo step; pages and images stay).
 	func clear() {
 		ink.clear()
-		pk.drawing = PKDrawing()
 		stats = nil
 	}
 
-	/// Both sides back to 100 % with the document's (0,0) in the top-left corner.
-	func resetView() {
-		canvas.reset()
-		pk.setZoomScale(1, animated: false)
-		pk.contentOffset = InkCanvas.origin
-	}
-
-	/// The PencilKit side's paper follows its scrolling and zooming.
-	func pkMoved() {
-		let z = Double(pk.zoomScale)
-		let o = pk.contentOffset
-		paper.camera = Camera(
-			zoom: z, translate: SIMD2(Double(InkCanvas.origin.x) * z - Double(o.x), Double(InkCanvas.origin.y) * z - Double(o.y)))
-	}
-
-	/// Called by the PencilKit delegate.
-	func pkChanged() {
-		let n = pk.drawing.strokes.count
-		if n > pkCount { lastPencilKit = true }
-		pkCount = n
-	}
+	/// Back to 100 % with the document's (0,0) in the top-left corner.
+	func resetView() { canvas.reset() }
 }
 
 struct InkLab: View {
@@ -176,9 +207,9 @@ struct InkLab: View {
 	@State private var settings = InkLab.load()
 	@State private var preset = ""
 	@State private var fingers = false
-	@State private var onlyOurs = false
-	@State private var pkInk: PKInk.InkType = .pen
+	@State private var showStats = false
 	@State private var editing = false
+	@State private var clearing = false
 	@State private var pickingNotesPdf = false
 	@State private var pickingFile = false
 	@State private var pickingImage = false
@@ -187,25 +218,23 @@ struct InkLab: View {
 
 	var body: some View {
 		NavigationStack {
-			HStack(spacing: 0) {
-				InkHost(
-					model: model, settings: settings, fingers: fingers, demo: demo, tool: model.tool, eraserMode: model.eraserMode,
-					eraserSize: model.eraserSize, lassoObjects: model.lassoObjects)
-					.overlay(alignment: .topLeading) { label("Ours") }
-				if !onlyOurs {
-					Rectangle().fill(.separator).frame(width: 1)
-					PencilKitHost(
-						model: model, ink: pkInk, settings: settings, fingers: fingers, tool: model.tool, eraserMode: model.eraserMode,
-						eraserSize: model.eraserSize)
-						.overlay(alignment: .topLeading) { label("PencilKit") }
-				}
-			}
+			InkHost(
+				model: model, settings: settings, fingers: fingers, demo: demo, server: server, tool: model.tool,
+				eraserMode: model.eraserMode, eraserSize: model.eraserSize, lassoObjects: model.lassoObjects
+			)
 			.ignoresSafeArea(edges: .bottom)
-			.overlay(alignment: .bottomLeading) { hud }
+			.overlay(alignment: .bottom) { ToolPalette(model: model, settings: $settings).padding(.bottom, 24) }
+			.overlay(alignment: .top) { pill }
+			.overlay(alignment: .topLeading) { if showStats { stats } }
 			.navigationTitle("Ink lab")
 			.navigationBarTitleDisplayMode(.inline)
 			.toolbar { toolbar }
 			.onChange(of: settings) { _, s in InkLab.save(s) }
+			.confirmationDialog("Clear all ink?", isPresented: $clearing, titleVisibility: .visible) {
+				Button("Clear ink", role: .destructive) { model.clear() }
+			} message: {
+				Text("Pages and images stay. Undo brings the ink back.")
+			}
 			.sheet(isPresented: $pickingNotesPdf) {
 				NotesPdfList(server: server) { f in
 					pickingNotesPdf = false
@@ -222,70 +251,47 @@ struct InkLab: View {
 				Task { await model.addImage(item, server: server) }
 			}
 		}
+		// monochrome, after the web app: bar buttons in ink, not blue
+		.tint(.primary)
 	}
 
 	@ToolbarContentBuilder
 	private var toolbar: some ToolbarContent {
-		ToolbarItemGroup(placement: .topBarLeading) {
+		ToolbarItem(placement: .topBarLeading) {
 			Button("Close") { dismiss() }
-			Menu(preset.isEmpty ? "Preset" : preset) {
-				ForEach(PenSettings.presets, id: \.name) { p in
-					Button(p.name) {
-						var pen = p.pen
-						pen.color = settings.color
-						settings = pen
-						preset = p.name
-					}
-				}
-			}
-			Button { editing = true } label: { Image(systemName: "slider.horizontal.3") }
-				.popover(isPresented: $editing) { SettingsForm(settings: $settings, model: model, onChange: { preset = "" }) }
-			Picker("Tool", selection: Binding(get: { model.tool }, set: { model.setTool($0) })) {
-				Image(systemName: "pencil.tip").tag(InkTool.pen)
-				Image(systemName: "eraser").tag(InkTool.eraser)
-				Image(systemName: "lasso").tag(InkTool.lasso)
-				Image(systemName: "arrow.up.and.down").tag(InkTool.space)
-			}
-			.pickerStyle(.segmented)
-			.frame(width: 200)
-			Toggle(isOn: Binding(get: { model.lassoObjects }, set: { model.lassoObjects = $0 })) {
-				Text(model.lassoObjects ? "Ink + objects" : "Ink only")
-			}
-			.help("What the lasso selects")
-			Menu("Add") {
-				Button("PDF from notes…") { pickingNotesPdf = true }
-				Button("PDF from Files…") { pickingFile = true }
-				Button("Image…") { pickingImage = true }
-			}
 		}
 		ToolbarItemGroup(placement: .topBarTrailing) {
-			Picker("PencilKit ink", selection: $pkInk) {
-				Text("Pen").tag(PKInk.InkType.pen)
-				Text("Monoline").tag(PKInk.InkType.monoline)
-				Text("Fountain").tag(PKInk.InkType.fountainPen)
-				Text("Pencil").tag(PKInk.InkType.pencil)
-			}
-			.pickerStyle(.menu)
-			.disabled(onlyOurs)
-			Toggle(isOn: $onlyOurs) { Image(systemName: "rectangle.lefthalf.filled") }
-				.help("Only ours")
-			Toggle(isOn: $fingers) { Image(systemName: "hand.draw") }
-				.help("Fingers draw too")
-			Button("100 %") { model.resetView() }
-			Button { model.undo() } label: { Image(systemName: "arrow.uturn.backward") }
-			Button { model.redo() } label: { Image(systemName: "arrow.uturn.forward") }
-			Button("Clear") { model.clear() }
 			Menu {
-				Button("Save to “Ink lab” note") { Task { await model.save(server: server) } }
-				Button("Open “Ink lab” note") { Task { await open() } }
+				Button("PDF from notes…", systemImage: "doc.richtext") { pickingNotesPdf = true }
+				Button("PDF from Files…", systemImage: "folder") { pickingFile = true }
+				Button("Image…", systemImage: "photo") { pickingImage = true }
+			} label: {
+				Image(systemName: "plus")
+			}
+			Button {
+				Task { await model.save(server: server) }
 			} label: {
 				if model.syncing { ProgressView() } else { Image(systemName: "icloud.and.arrow.up") }
 			}
-			Button("Copy settings") {
-				let enc = JSONEncoder()
-				enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-				UIPasteboard.general.string = (try? enc.encode(settings)).flatMap { String(data: $0, encoding: .utf8) }
+			.disabled(model.syncing)
+			Menu {
+				Button("Open “Ink lab” note", systemImage: "icloud.and.arrow.down") { Task { await open() } }
+				Divider()
+				Button("Pen settings…", systemImage: "slider.horizontal.3") { editing = true }
+				Toggle("Fingers draw", systemImage: "hand.draw", isOn: $fingers)
+				Toggle("Show stats", systemImage: "gauge.with.dots.needle.33percent", isOn: $showStats)
+				Button("Zoom to 100 %", systemImage: "1.magnifyingglass") { model.resetView() }
+				Button("Copy pen settings", systemImage: "doc.on.doc") {
+					let enc = JSONEncoder()
+					enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+					UIPasteboard.general.string = (try? enc.encode(settings)).flatMap { String(data: $0, encoding: .utf8) }
+				}
+				Divider()
+				Button("Clear ink…", systemImage: "trash", role: .destructive) { clearing = true }
+			} label: {
+				Image(systemName: "ellipsis.circle")
 			}
+			.popover(isPresented: $editing) { SettingsForm(settings: $settings, preset: $preset) }
 		}
 	}
 
@@ -298,13 +304,25 @@ struct InkLab: View {
 		preset = ""
 	}
 
-	private func label(_ text: String) -> some View {
-		Text(text).font(.caption).foregroundStyle(.secondary).padding(8)
+	private var pill: some View {
+		Group {
+			if let t = model.toast {
+				Text(t)
+					.font(.footnote.monospacedDigit())
+					.padding(.horizontal, 12)
+					.padding(.vertical, 6)
+					.background(.regularMaterial, in: .capsule)
+					.overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
+					.padding(.top, 10)
+					.transition(.opacity)
+			}
+		}
+		.animation(.easeOut(duration: 0.2), value: model.toast)
+		.allowsHitTesting(false)
 	}
 
-	private var hud: some View {
+	private var stats: some View {
 		var text = "\(model.zoomPercent) %"
-		if let m = model.syncMessage { text += " · " + m }
 		if let s = model.stats {
 			text += " · \(Int(s.samplesPerSecond.rounded())) samples/s · "
 				+ (s.medianMs > 0 ? "touch → screen median \(ms(s.medianMs)), p95 \(ms(s.p95Ms))" : "no screen times")
@@ -312,10 +330,12 @@ struct InkLab: View {
 		}
 		return Text(text)
 			.font(.caption.monospacedDigit())
+			.foregroundStyle(.secondary)
 			.padding(.horizontal, 10)
 			.padding(.vertical, 6)
 			.background(.regularMaterial, in: .capsule)
 			.padding(12)
+			.allowsHitTesting(false)
 	}
 
 	private func ms(_ v: Double) -> String { String(format: "%.1f ms", v) }
@@ -329,6 +349,109 @@ struct InkLab: View {
 
 	static func save(_ s: PenSettings) {
 		UserDefaults.standard.set(try? JSONEncoder().encode(s), forKey: key)
+	}
+}
+
+/// The floating tools: pen, eraser, select, insert space; then the active tool's options (the pen's
+/// colours, the eraser's kind and size, what the lasso takes); then undo and redo. Monochrome: the
+/// active tool is a filled ink circle. The pen's width is in Pen settings, since it shapes all ink
+/// on the page (strokes keep only their colour).
+private struct ToolPalette: View {
+	@Bindable var model: LabModel
+	@Binding var settings: PenSettings
+
+	private static let tools: [(InkTool, String, String)] = [
+		(.pen, "pencil.tip", "Pen"), (.eraser, "eraser", "Eraser"), (.lasso, "lasso", "Select"),
+		(.space, "arrow.up.and.down", "Insert space"),
+	]
+	private static let eraserSizes: [Float] = [5, 10, 20]
+
+	var body: some View {
+		HStack(spacing: 2) {
+			ForEach(Self.tools, id: \.0) { tool, icon, name in
+				Button { model.setTool(tool) } label: {
+					Image(systemName: icon)
+						.font(.system(size: 17, weight: .medium))
+						.frame(width: 40, height: 40)
+						.foregroundStyle(model.tool == tool ? Color(.systemBackground) : Color.secondary)
+						.background(Circle().fill(model.tool == tool ? Color.primary : .clear))
+				}
+				.accessibilityLabel(name)
+			}
+			if model.tool != .space {
+				separator
+				options
+			}
+			separator
+			plain("arrow.uturn.backward", "Undo") { model.undo() }
+			plain("arrow.uturn.forward", "Redo") { model.redo() }
+		}
+		.buttonStyle(.plain)
+		.padding(.horizontal, 6)
+		.padding(.vertical, 5)
+		.background(.regularMaterial, in: .capsule)
+		.overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
+		.shadow(color: .black.opacity(0.12), radius: 14, y: 4)
+		.animation(.easeOut(duration: 0.15), value: model.tool)
+	}
+
+	@ViewBuilder private var options: some View {
+		switch model.tool {
+		case .pen:
+			ForEach(InkColors.all, id: \.0) { name, c in
+				Button { settings.color = c } label: {
+					Circle()
+						.fill(Color(InkColors.ui(c, opaque: true)))
+						.frame(width: 20, height: 20)
+						.padding(4)
+						.overlay(Circle().strokeBorder(Color.primary, lineWidth: settings.color == c ? 1.5 : 0))
+						.frame(width: 36, height: 40)
+				}
+				.accessibilityLabel(name)
+			}
+		case .eraser:
+			chip("Strokes", model.eraserMode == .stroke) { model.eraserMode = .stroke }
+			chip("Precise", model.eraserMode == .precise) { model.eraserMode = .precise }
+			ForEach(Self.eraserSizes, id: \.self) { r in
+				Button { model.eraserSize = r } label: {
+					Circle()
+						.strokeBorder(Color.primary.opacity(0.7), lineWidth: 1.2)
+						.frame(width: CGFloat(6 + r * 0.6), height: CGFloat(6 + r * 0.6))
+						.frame(width: 32, height: 32)
+						.background(Circle().fill(Color.primary.opacity(model.eraserSize == r ? 0.1 : 0)))
+						.frame(width: 34, height: 40)
+				}
+				.accessibilityLabel("Eraser size \(Int(r * 2)) pt")
+			}
+		case .lasso:
+			chip("Ink", !model.lassoObjects) { model.lassoObjects = false }
+			chip("Ink + objects", model.lassoObjects) { model.lassoObjects = true }
+		case .space:
+			EmptyView()
+		}
+	}
+
+	private var separator: some View {
+		Rectangle().fill(Color.primary.opacity(0.12)).frame(width: 1, height: 22).padding(.horizontal, 6)
+	}
+
+	private func plain(_ icon: String, _ name: String, _ action: @escaping () -> Void) -> some View {
+		Button(action: action) {
+			Image(systemName: icon).font(.system(size: 16, weight: .medium)).foregroundStyle(.secondary).frame(width: 38, height: 40)
+		}
+		.accessibilityLabel(name)
+	}
+
+	private func chip(_ title: String, _ on: Bool, _ action: @escaping () -> Void) -> some View {
+		Button(action: action) {
+			Text(title)
+				.font(.subheadline.weight(on ? .semibold : .regular))
+				.foregroundStyle(on ? Color.primary : Color.secondary)
+				.padding(.horizontal, 10)
+				.frame(height: 30)
+				.background(Capsule().fill(Color.primary.opacity(on ? 0.1 : 0)))
+				.frame(height: 40)
+		}
 	}
 }
 
@@ -369,18 +492,21 @@ private struct NotesPdfList: View {
 	}
 }
 
+/// The pen's shape, for all ink on the page: a preset, then every setting as a slider (changing
+/// one redraws all strokes with it).
 private struct SettingsForm: View {
 	@Binding var settings: PenSettings
-	@Bindable var model: LabModel
-	var onChange: () -> Void
-
-	private static let colors: [(String, [Float])] = [
-		("Black", [0.08, 0.08, 0.1, 1]), ("Blue", [0.1, 0.25, 0.75, 1]), ("Red", [0.8, 0.15, 0.15, 1]),
-		("Green", [0.1, 0.5, 0.3, 1]), ("Highlighter", [1, 0.85, 0.1, 0.4]),
-	]
+	/// The preset the settings came from ("" once a setting changed).
+	@Binding var preset: String
 
 	var body: some View {
 		Form {
+			Section {
+				Picker("Preset", selection: Binding(get: { preset }, set: apply)) {
+					if preset.isEmpty { Text("Custom").tag("") }
+					ForEach(PenSettings.presets, id: \.name) { Text($0.name).tag($0.name) }
+				}
+			}
 			Section {
 				slider("Width", \.width, 0.5...12, "%.1f pt")
 				slider("Pressure", \.pressure, 0...1, "%.2f")
@@ -396,32 +522,20 @@ private struct SettingsForm: View {
 				slider("Taper start", \.taperStart, 0...60, "%.0f pt")
 				slider("Taper end", \.taperEnd, 0...60, "%.0f pt")
 			}
-			Section {
-				Picker("Colour", selection: bind(\.color)) {
-					ForEach(Self.colors, id: \.0) { Text($0.0).tag($0.1) }
-				}
-			}
-			Section("Eraser") {
-				Picker("Erases", selection: $model.eraserMode) {
-					Text("Whole strokes").tag(EraserMode.stroke)
-					Text("Precisely").tag(EraserMode.precise)
-				}
-				.pickerStyle(.segmented)
-				VStack(alignment: .leading, spacing: 2) {
-					HStack {
-						Text("Size")
-						Spacer()
-						Text(String(format: "%.0f pt", model.eraserSize * 2)).monospacedDigit().foregroundStyle(.secondary)
-					}
-					Slider(value: $model.eraserSize, in: 3...40)
-				}
-			}
 		}
 		.frame(minWidth: 380, minHeight: 560)
 	}
 
+	/// A preset's shape with the current colour.
+	private func apply(_ name: String) {
+		guard var pen = PenSettings.presets.first(where: { $0.name == name })?.pen else { return }
+		pen.color = settings.color
+		settings = pen
+		preset = name
+	}
+
 	private func bind<V>(_ path: WritableKeyPath<PenSettings, V>) -> Binding<V> {
-		Binding(get: { settings[keyPath: path] }, set: { settings[keyPath: path] = $0; onChange() })
+		Binding(get: { settings[keyPath: path] }, set: { settings[keyPath: path] = $0; preset = "" })
 	}
 
 	private func slider(_ title: String, _ path: WritableKeyPath<PenSettings, Float>, _ range: ClosedRange<Float>, _ format: String) -> some View {
@@ -441,6 +555,7 @@ private struct InkHost: UIViewRepresentable {
 	let settings: PenSettings
 	let fingers: Bool
 	let demo: Bool
+	let server: String
 	let tool: InkTool
 	let eraserMode: EraserMode
 	let eraserSize: Float
@@ -451,12 +566,10 @@ private struct InkHost: UIViewRepresentable {
 		let v = c.ink
 		v.settings = settings
 		v.onStats = { [model] s in model.stats = s }
-		v.onStroke = { [model] in model.lastPencilKit = false }
 		c.onPencilAction = { [model] a in model.pencilAction(a) }
-		c.onZoom = { [model] z in
-			let p = Int((z * 100).rounded())
-			if model.zoomPercent != p { model.zoomPercent = p }
-		}
+		c.onZoom = { [model] z in model.zoomed(z) }
+		c.onUndo = { [model] in model.undo(said: true) }
+		c.onRedo = { [model] in model.redo(said: true) }
 		let args = ProcessInfo.processInfo.arguments
 		if args.contains("-labReplay") {
 			DispatchQueue.main.asyncAfter(deadline: .now() + 1) { v.replay() }
@@ -523,107 +636,12 @@ private struct InkHost: UIViewRepresentable {
 	}
 
 	func updateUIView(_ c: InkCanvas, context: Context) {
+		c.onPaste = { [model, server] p in Task { await model.paste(at: p, server: server) } }
 		c.ink.settings = settings
 		if c.fingers != fingers { c.fingers = fingers }
 		c.ink.tool = tool
 		c.ink.eraserMode = eraserMode
 		c.ink.eraserSize = eraserSize
 		c.ink.lassoObjects = lassoObjects
-	}
-}
-
-private struct PencilKitHost: UIViewRepresentable {
-	let model: LabModel
-	let ink: PKInk.InkType
-	let settings: PenSettings
-	let fingers: Bool
-	let tool: InkTool
-	let eraserMode: EraserMode
-	let eraserSize: Float
-
-	func makeCoordinator() -> Coordinator { Coordinator(model: model) }
-
-	func makeUIView(context: Context) -> UIView {
-		let host = UIView()
-		host.clipsToBounds = true
-		model.paper.frame = host.bounds
-		model.paper.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-		host.addSubview(model.paper)
-		let pk = model.pk
-		pk.backgroundColor = .clear
-		pk.isOpaque = false
-		pk.overrideUserInterfaceStyle = .light
-		pk.isScrollEnabled = true
-		pk.contentSize = CGSize(width: InkCanvas.side, height: InkCanvas.side)
-		pk.minimumZoomScale = 0.1
-		pk.maximumZoomScale = 8
-		pk.contentInsetAdjustmentBehavior = .never
-		pk.showsHorizontalScrollIndicator = false
-		pk.showsVerticalScrollIndicator = false
-		pk.frame = host.bounds
-		pk.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-		pk.delegate = context.coordinator
-		host.addSubview(pk)
-		DispatchQueue.main.async { [model] in
-			model.pk.contentOffset = InkCanvas.origin
-			model.pkMoved()
-		}
-		return host
-	}
-
-	func updateUIView(_ host: UIView, context: Context) {
-		let c = settings.color
-		let color = UIColor(red: CGFloat(c[0]), green: CGFloat(c[1]), blue: CGFloat(c[2]), alpha: CGFloat(c[3]))
-		let range = ink.validWidthRange
-		let width = min(max(CGFloat(settings.width), range.lowerBound), range.upperBound)
-		switch tool {
-		case .pen: model.pk.tool = PKInkingTool(ink, color: color, width: width)
-		case .eraser: model.pk.tool = PKEraserTool(eraserMode == .stroke ? .vector : .bitmap, width: CGFloat(eraserSize * 2))
-		case .lasso, .space: model.pk.tool = PKLassoTool()  // PencilKit has no insert space
-		}
-		model.pk.drawingPolicy = fingers ? .anyInput : .pencilOnly
-	}
-
-	final class Coordinator: NSObject, PKCanvasViewDelegate {
-		let model: LabModel
-		init(model: LabModel) { self.model = model }
-		func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) { model.pkChanged() }
-		func scrollViewDidScroll(_ scrollView: UIScrollView) { model.pkMoved() }
-		func scrollViewDidZoom(_ scrollView: UIScrollView) { model.pkMoved() }
-	}
-}
-
-/// White paper with the same rules as the Metal side's, following the PencilKit canvas's camera.
-final class RuledPaper: UIView {
-	var camera = Camera() { didSet { if camera != oldValue { setNeedsDisplay() } } }
-
-	override init(frame: CGRect) {
-		super.init(frame: frame)
-		backgroundColor = .white
-		contentMode = .redraw
-	}
-
-	required init?(coder: NSCoder) { fatalError() }
-
-	override func draw(_ rect: CGRect) {
-		guard let ctx = UIGraphicsGetCurrentContext() else { return }
-		// rules every 32 document pt, faded out when zoomed far out (as the Metal paper)
-		let z = camera.zoom
-		let fade = min(max((z - 0.25) / 0.15, 0), 1)
-		guard fade > 0 else { return }
-		let c = InkView.rule
-		let mix = { (v: Float) in CGFloat(1 - (1 - Double(v)) * fade * fade * (3 - 2 * fade)) }
-		ctx.setStrokeColor(red: mix(c[0]), green: mix(c[1]), blue: mix(c[2]), alpha: 1)
-		ctx.setLineWidth(max(0.8 * z, 0.5 / max(traitCollection.displayScale, 1)))
-		let gap = Double(InkView.ruleGap)
-		var k = ((-camera.translate.y / z) / gap).rounded(.down)
-		while true {
-			let y = k * gap * z + camera.translate.y
-			if y > Double(bounds.height) { break }
-			ctx.move(to: CGPoint(x: 0, y: y))
-			ctx.addLine(to: CGPoint(x: bounds.width, y: y))
-			k += 1
-		}
-		ctx.strokePath()
 	}
 }

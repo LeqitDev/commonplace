@@ -4,10 +4,14 @@
 // camera, and the touches its gestures don't take (the Pencil, a finger on the selection, one
 // finger with "Fingers draw") go on to the ink view. Between the two lies the overlay (lasso,
 // selection frame with its handles, eraser circle); the selection's menu lies on top.
+// Gestures of the canvas: a two-finger tap undoes, a three-finger tap redoes, a long press (a
+// finger, or the Pencil with the select tool; never on the selection) opens a menu with Paste.
 import CommonplaceKit
 import UIKit
 
-final class InkCanvas: UIView, UIScrollViewDelegate, UIPencilInteractionDelegate {
+final class InkCanvas: UIView, UIScrollViewDelegate, UIPencilInteractionDelegate, UIGestureRecognizerDelegate,
+	UIEditMenuInteractionDelegate
+{
 	let ink = InkView()
 	private let overlay = OverlayView()
 	private let scroll = PencilScroll()
@@ -21,6 +25,12 @@ final class InkCanvas: UIView, UIScrollViewDelegate, UIPencilInteractionDelegate
 	var onZoom: ((Double) -> Void)?
 	/// Pencil double tap or squeeze, with the system's preferred action.
 	var onPencilAction: ((UIPencilPreferredAction) -> Void)?
+	var onUndo: (() -> Void)?
+	var onRedo: (() -> Void)?
+	/// "Paste" of the long press menu, at that point (screen points).
+	var onPaste: ((CGPoint) -> Void)?
+	private var editMenu: UIEditMenuInteraction!
+	private let longPress = UILongPressGestureRecognizer()
 
 	var fingers = false {
 		didSet {
@@ -59,6 +69,11 @@ final class InkCanvas: UIView, UIScrollViewDelegate, UIPencilInteractionDelegate
 		addSubview(menu)
 		menu.isHidden = true
 		menu.onDelete = { [ink] in ink.deleteSelection() }
+		menu.onCopy = { [ink] in InkPasteboard.write(ink.copySelection()) }
+		menu.onCut = { [ink] in
+			InkPasteboard.write(ink.copySelection())
+			ink.deleteSelection()
+		}
 		menu.onDuplicate = { [ink] in ink.duplicateSelection() }
 		menu.onColor = { [ink] c in ink.recolorSelection(c) }
 		menu.onLayout = { [ink] l in ink.layoutSelection(l) }
@@ -69,6 +84,50 @@ final class InkCanvas: UIView, UIScrollViewDelegate, UIPencilInteractionDelegate
 		let pencil = UIPencilInteraction()
 		pencil.delegate = self
 		addInteraction(pencil)
+		// two fingers undo, three redo (the two-finger tap waits until it can't be three); the
+		// touches a tap takes are cancelled for the ink view, so its finger tap doesn't select too
+		let undo = UITapGestureRecognizer(target: self, action: #selector(undoTap))
+		undo.numberOfTouchesRequired = 2
+		let redo = UITapGestureRecognizer(target: self, action: #selector(redoTap))
+		redo.numberOfTouchesRequired = 3
+		undo.require(toFail: redo)
+		longPress.addTarget(self, action: #selector(pressed))
+		longPress.allowableMovement = 10
+		longPress.delegate = self
+		for g in [undo, redo, longPress] {
+			g.allowedTouchTypes = g === longPress ? fingersOnly + [NSNumber(value: UITouch.TouchType.pencil.rawValue)] : fingersOnly
+			addGestureRecognizer(g)
+		}
+		editMenu = UIEditMenuInteraction(delegate: self)
+		addInteraction(editMenu)
+	}
+
+	@objc private func undoTap() { onUndo?() }
+	@objc private func redoTap() { onRedo?() }
+
+	@objc private func pressed(_ g: UILongPressGestureRecognizer) {
+		guard g.state == .began else { return }
+		editMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: g.location(in: self)))
+	}
+
+	/// The long press: fingers in every tool but a drawing pen, the Pencil only with the select tool;
+	/// never on the selection (it would cancel a drag that starts with a pause).
+	func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+		guard g === longPress else { return true }
+		let pencil = touch.type == .pencil
+		if pencil ? ink.tool != .lasso : (ink.fingers && ink.tool == .pen) { return false }
+		return !ink.grabs(touch.location(in: ink), finger: !pencil)
+	}
+
+	func editMenuInteraction(
+		_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration, suggestedActions: [UIMenuElement]
+	) -> UIMenu? {
+		let p = configuration.sourcePoint
+		return UIMenu(children: [
+			UIAction(title: "Paste", image: UIImage(systemName: "doc.on.clipboard"), attributes: InkPasteboard.has ? [] : .disabled) {
+				[weak self] _ in self?.onPaste?(p)
+			}
+		])
 	}
 
 	required init?(coder: NSCoder) { fatalError() }
@@ -262,10 +321,12 @@ private final class OverlayView: UIView {
 	}
 }
 
-/// Delete · Duplicate · Colour, above the selection; with items only Delete, and for a PDF's
-/// pages a Layout menu.
+/// Cut · Copy · Duplicate · Colour · Delete, above the selection; with items no Duplicate and
+/// Colour, and for a PDF's pages a Layout menu.
 private final class SelectionMenu: UIView {
 	var onDelete: (() -> Void)?
+	var onCopy: (() -> Void)?
+	var onCut: (() -> Void)?
 	var onDuplicate: (() -> Void)?
 	var onColor: (([Float]) -> Void)?
 	var onLayout: ((PdfLayout) -> Void)?
@@ -277,11 +338,6 @@ private final class SelectionMenu: UIView {
 	private var duplicate: UIButton!
 	private var colour: UIButton!
 	private var layout: UIButton!
-
-	static let colors: [(String, [Float])] = [
-		("Black", [0.08, 0.08, 0.1, 1]), ("Blue", [0.1, 0.25, 0.75, 1]), ("Red", [0.8, 0.15, 0.15, 1]),
-		("Green", [0.1, 0.5, 0.3, 1]), ("Highlighter", [1, 0.85, 0.1, 0.4]),
-	]
 
 	override init(frame: CGRect) {
 		super.init(frame: frame)
@@ -301,13 +357,14 @@ private final class SelectionMenu: UIView {
 			stack.topAnchor.constraint(equalTo: topAnchor),
 			stack.bottomAnchor.constraint(equalTo: bottomAnchor),
 		])
-		stack.addArrangedSubview(button("Delete", "trash") { [weak self] in self?.onDelete?() })
+		stack.addArrangedSubview(button("Cut", "scissors") { [weak self] in self?.onCut?() })
+		stack.addArrangedSubview(button("Copy", "doc.on.doc") { [weak self] in self?.onCopy?() })
 		duplicate = button("Duplicate", "plus.square.on.square") { [weak self] in self?.onDuplicate?() }
 		stack.addArrangedSubview(duplicate)
 		colour = button("Colour", "paintpalette") {}
-		colour.menu = UIMenu(children: Self.colors.map { name, c in
+		colour.menu = UIMenu(children: InkColors.all.map { name, c in
 			UIAction(title: name, image: UIImage(systemName: "circle.fill")?.withTintColor(
-				UIColor(red: CGFloat(c[0]), green: CGFloat(c[1]), blue: CGFloat(c[2]), alpha: 1), renderingMode: .alwaysOriginal)
+				InkColors.ui(c, opaque: true), renderingMode: .alwaysOriginal)
 			) { [weak self] _ in self?.onColor?(c) }
 		})
 		colour.showsMenuAsPrimaryAction = true
@@ -319,6 +376,7 @@ private final class SelectionMenu: UIView {
 		])
 		layout.showsMenuAsPrimaryAction = true
 		stack.addArrangedSubview(layout)
+		stack.addArrangedSubview(button("Delete", "trash") { [weak self] in self?.onDelete?() })
 	}
 
 	required init?(coder: NSCoder) { fatalError() }
@@ -402,5 +460,31 @@ private final class SelectionMenu: UIView {
 		c.imagePadding = 4
 		c.buttonSize = .small
 		return UIButton(configuration: c, primaryAction: UIAction { _ in action() })
+	}
+}
+
+/// The pen colours (palette, selection menu, settings).
+enum InkColors {
+	static let all: [(String, [Float])] = [
+		("Black", [0.08, 0.08, 0.1, 1]), ("Blue", [0.1, 0.25, 0.75, 1]), ("Red", [0.8, 0.15, 0.15, 1]),
+		("Green", [0.1, 0.5, 0.3, 1]), ("Highlighter", [1, 0.85, 0.1, 0.4]),
+	]
+
+	static func ui(_ c: [Float], opaque: Bool = false) -> UIColor {
+		UIColor(red: CGFloat(c[0]), green: CGFloat(c[1]), blue: CGFloat(c[2]), alpha: opaque || c.count < 4 ? 1 : CGFloat(c[3]))
+	}
+}
+
+/// Clips on the system pasteboard as JSON under our own type, so a copy survives switching notes.
+enum InkPasteboard {
+	static var has: Bool { UIPasteboard.general.contains(pasteboardTypes: [InkClip.pasteboardType]) }
+
+	static func write(_ clip: InkClip?) {
+		guard let clip, let data = try? JSONEncoder().encode(clip) else { return }
+		UIPasteboard.general.setData(data, forPasteboardType: InkClip.pasteboardType)
+	}
+
+	static func read() -> InkClip? {
+		UIPasteboard.general.data(forPasteboardType: InkClip.pasteboardType).flatMap { try? JSONDecoder().decode(InkClip.self, from: $0) }
 	}
 }

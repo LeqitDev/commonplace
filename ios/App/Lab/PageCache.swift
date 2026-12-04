@@ -71,6 +71,9 @@ final class PageCache {
 		}
 	}
 
+	/// Whether the file was added (a pasted clip from another note may need its files fetched).
+	func has(_ fileId: String) -> Bool { adds[fileId] != nil }
+
 	func addPdf(_ fileId: String, data: Data) {
 		missing.remove(fileId)
 		adds[fileId, default: 0] += 1

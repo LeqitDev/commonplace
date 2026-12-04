@@ -461,7 +461,7 @@ public final class InkDocument {
 		return nextId
 	}
 
-	private func newZ() -> Int {
+	func newZ() -> Int {
 		defer { nextZ += 1 }
 		return nextZ
 	}
@@ -530,6 +530,11 @@ public final class InkDocument {
 			let id = strokes[i].id
 			return box(id).intersects(probe) && InkGeometry.touches(shape(id), p, radius)
 		}
+	}
+
+	/// The topmost stroke the circle touches (a tap with the select tool).
+	public func stroke(at p: SIMD2<Float>, radius: Float) -> Int? {
+		hit(p, radius).max().map { strokes[$0].id }
 	}
 
 	/// Stroke eraser: removes every stroke the circle touches.

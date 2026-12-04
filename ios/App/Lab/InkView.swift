@@ -1,4 +1,4 @@
-// Ink lab: our own ink engine on Metal, to compare its feel with PencilKit and Noteful.
+// Ink lab: our own ink engine on Metal (the note editor's ink view).
 // The strokes and their editing live in `InkDocument` (CommonplaceKit); this view draws them,
 // handles the Pencil and the tools (pen, eraser, lasso) and paces frames.
 // Strokes are in document points; the camera (`screen = doc · zoom + translate`, set by the scroll
@@ -135,6 +135,8 @@ final class InkView: UIView {
 	private var space: (from: SIMD2<Float>, to: SIMD2<Float>, axis: SpaceAxis?)?
 	private(set) var eraserAt: SIMD2<Float>?
 	private var lastErase: SIMD2<Float>?
+	/// Where a finger tap (`.tap`) went down.
+	private var tapAt: CGPoint?
 
 	// selection: strokes out of the tiles, drawn with `selT` on top of their own transforms;
 	// selected items are drawn with `selT` in the item layer, their attached strokes are in
@@ -409,7 +411,34 @@ final class InkView: UIView {
 		changed()
 	}
 
+	// MARK: copy and paste
+
+	/// The selection as a clip (nil without one).
+	func copySelection() -> InkClip? { hasSelection ? doc.clip(selection, items: selectedItems) : nil }
+
+	/// Pastes a clip centred on a screen point (the middle of the view without one) and selects
+	/// it. The files of its items must be registered with `pages` first (`LabModel.paste`).
+	func paste(_ clip: InkClip, at screen: CGPoint? = nil) {
+		guard live == nil else { return }
+		deselect()
+		let (ids, items) = doc.paste(clip, at: screen.map(camera.toDoc) ?? viewCentre)
+		select(ids, items: items)
+	}
+
 	// MARK: selection
+
+	/// A tap with the select tool: the topmost stroke under it, else the item under it (the lasso's
+	/// "Ink only" doesn't matter here), else nothing.
+	func select(at p: CGPoint) {
+		let q = camera.toDoc(p)
+		if let id = doc.stroke(at: q, radius: Float(10 / camera.zoom)) {
+			select([id])
+		} else if let item = doc.item(at: q) {
+			select([], items: [item])
+		} else {
+			deselect()
+		}
+	}
 
 	private var hasSelection: Bool { !selection.isEmpty || !selectedItems.isEmpty }
 
@@ -596,6 +625,10 @@ final class InkView: UIView {
 	/// there).
 	func hitsSelection(_ p: CGPoint) -> Bool { grab(p, finger: true) != nil }
 
+	/// Whether a touch (a finger or the Pencil) at this screen point grabs the selection (no long
+	/// press menu there, so holding still before a drag keeps working).
+	func grabs(_ p: CGPoint, finger: Bool) -> Bool { grab(p, finger: finger) != nil }
+
 	/// What a touch at `p` grabs. With items selected (a whole PDF can fill the screen), a finger
 	/// grabs only the scale handle, or the body when the whole frame lies inside the view; anywhere
 	/// else it pans (a tap deselects). The Pencil grabs the frame anywhere.
@@ -641,16 +674,13 @@ final class InkView: UIView {
 		bakeSelection()
 	}
 
-	/// The lasso lifted: strokes (and with `lassoObjects` items) inside it; a tap with
-	/// `lassoObjects` selects the item under it alone.
+	/// The lasso lifted: strokes (and with `lassoObjects` items) inside it; a tap selects what is
+	/// under it (`select(at:)`).
 	private func finishLasso() {
 		defer { lasso = [] }
 		guard let first = lasso.first else { return }
 		let b = lasso.reduce(InkBox(lo: first, hi: first)) { InkBox(lo: simd_min($0.lo, $1), hi: simd_max($0.hi, $1)) }
-		if lassoObjects, simd_reduce_max(b.hi - b.lo) * Float(camera.zoom) < 8 {
-			if let id = doc.item(at: first) { select([], items: [id]) }
-			return
-		}
+		if simd_reduce_max(b.hi - b.lo) * Float(camera.zoom) < 8 { return select(at: camera.toScreen(first)) }
 		select(doc.select(lasso: lasso), items: lassoObjects ? doc.selectItems(lasso: lasso) : [])
 	}
 
@@ -1164,7 +1194,9 @@ final class InkView: UIView {
 	}
 
 	override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-		guard active == nil, let touch = touches.first else { return }
+		// a finger waiting to be a tap (or a resting hand) doesn't keep the Pencil out
+		if let a = active, mode == .tap, a.type != .pencil, touches.contains(where: { $0.type == .pencil }) { active = nil }
+		guard active == nil, let touch = touches.first(where: { $0.type == .pencil }) ?? touches.first else { return }
 		let at = touch.preciseLocation(in: self)
 		// the selection takes any touch on it
 		if let g = grab(at, finger: touch.type != .pencil) {
@@ -1174,10 +1206,11 @@ final class InkView: UIView {
 			return
 		}
 		guard accepts(touch) else {
-			// a finger tap (not a pan) ends the selection
-			if hasSelection {
+			// a finger tap (not a pan) selects with the select tool, else ends the selection
+			if hasSelection || tool == .lasso {
 				active = touch
 				mode = .tap
+				tapAt = at
 			}
 			return
 		}
@@ -1276,7 +1309,10 @@ final class InkView: UIView {
 		case .drag:
 			endDrag()
 		case .tap:
-			if !cancelled { deselect() }
+			if !cancelled {
+				if tool == .lasso, let p = tapAt { select(at: p) } else { deselect() }
+			}
+			tapAt = nil
 		case .space:
 			if cancelled { space = nil } else { finishSpace() }
 		case .draw:
