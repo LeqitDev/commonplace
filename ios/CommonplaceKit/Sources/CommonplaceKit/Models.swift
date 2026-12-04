@@ -91,6 +91,18 @@ public struct PdfLayout: Codable, Equatable, Sendable {
 	}
 }
 
+extension PdfLayout {
+	/// `coverAlone` may be missing (src/lib/ink.ts has it optional for grid and free): false.
+	public init(from decoder: Decoder) throws {
+		let c = try decoder.container(keyedBy: CodingKeys.self)
+		self.init(
+			layout: try c.decode(Kind.self, forKey: .layout), coverAlone: try c.decodeIfPresent(Bool.self, forKey: .coverAlone) ?? false,
+			gap: try c.decode(Double.self, forKey: .gap), scale: try c.decode(Double.self, forKey: .scale),
+			cols: try c.decodeIfPresent(Int.self, forKey: .cols), rows: try c.decodeIfPresent(Int.self, forKey: .rows),
+			beside: try c.decodeIfPresent(Bool.self, forKey: .beside))
+	}
+}
+
 /** Where a PDF page sits in its group (as `customData.pdf` on canvases); `page` counts from 0. */
 public struct PdfPlacement: Codable, Equatable, Sendable {
 	public var gid: String

@@ -431,6 +431,14 @@ private func fixtureURL(_ name: String) -> URL {
 	#expect(!out.contains("slot") && !out.contains("beside") && !out.contains("cols"))
 }
 
+@Test func gridLayoutWithoutCoverAloneReads() throws {
+	// src/lib/ink.ts declares `coverAlone` optional for grid and free layouts
+	let json = #"{"layout":"grid","cols":3,"gap":12,"scale":1}"#
+	let layout = try JSONDecoder().decode(PdfLayout.self, from: Data(json.utf8))
+	#expect(layout.layout == .grid && layout.cols == 3 && layout.coverAlone == false && layout.gap == 12)
+	#expect(try JSONDecoder().decode(PdfLayout.self, from: JSONEncoder().encode(layout)) == layout)
+}
+
 @Test func strokeOwnerRoundTripsAndChangesTheId() {
 	let st = DocStroke(id: 1, samples: row(5, at: .zero), t: .identity, color: [0, 0, 0, 1], z: 3, on: "p1")
 	let a = InkCoding.encode(st, pen: plainPen())
