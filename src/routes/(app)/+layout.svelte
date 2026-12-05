@@ -12,8 +12,6 @@
 	import { homePage, moduleOfPath } from '#modules/registry.ts';
 	import { startReminders } from '#lib/reminders.svelte.ts';
 	import { bindKeys } from '#lib/shortcuts.ts';
-	import { apps } from '#lib/apps.svelte.ts';
-	import { inApp, post } from '#lib/native.ts';
 	import { openSettings, toggleFocus, ui } from '#lib/ui.svelte.ts';
 	import { Button } from '#lib/components/ui/button/index.ts';
 	import X from '@lucide/svelte/icons/x';
@@ -29,12 +27,6 @@
 	$effect(() => {
 		const m = moduleOfPath(page.url.pathname);
 		if (ready && m && !featureOn(m)) void goto(homePage(settings()), { replaceState: true });
-	});
-
-	// the iPad app's sidebar lists the apps that are on (pages only: pomodoro is a panel here)
-	$effect(() => {
-		if (!ready || !inApp()) return;
-		post({ apps: apps().flatMap((a) => (a.href ? [{ label: a.label, href: a.href }] : [])) });
 	});
 
 	// the modules' shortcuts (rebound when one is switched on or off)

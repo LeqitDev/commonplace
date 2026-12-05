@@ -14,6 +14,14 @@ enum Server {
 	/// Demos (`-labSave <server>`, `-labOpen <server>`) talk to this server instead of the set one.
 	nonisolated(unsafe) static var override: URL?
 
+	/// A typed server address as stored: trimmed, without a trailing slash; nil without a host.
+	static func normalized(_ text: String) -> String? {
+		var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard URL(string: t)?.host() != nil else { return nil }
+		while t.hasSuffix("/") { t.removeLast() }
+		return t
+	}
+
 	static var url: URL? {
 		if let override { return override }
 		guard let s = UserDefaults.standard.string(forKey: "server"), !s.isEmpty else { return nil }

@@ -1,9 +1,10 @@
 // The app's shell (docs/native_swift.md §3b): the library (`Browser`) as home, or the shown tab
 // under the tab strip: an ink note in the native editor, a tree file in QuickLook. Without a server
 // it asks for one first; when the API wants a login, the web's login opens in a sheet (at launch
-// on its own, later from the library's banner) and closes once the API answers. `-open <id>`
-// opens a note or file in a tab at launch (checks; with `-demoStrokes` the editor adds the demo
-// strokes to an ink note, which autosave then saves).
+// on its own, later from the library's banner or the settings) and closes once the API answers.
+// The settings (the library's gear) change the server and log in or out. Checks: `-open <id>`
+// opens a note or file in a tab at launch (with `-demoStrokes` the editor adds the demo strokes to
+// an ink note, which autosave then saves), `-settings` opens the settings.
 import SwiftUI
 
 struct AppShell: View {
@@ -11,6 +12,7 @@ struct AppShell: View {
 	@State private var tabs = Tabs()
 	@State private var web = Web()
 	@State private var loggingIn = false
+	@State private var settings = false
 	@AppStorage("server") private var server = ""
 	@Environment(\.scenePhase) private var phase
 
@@ -22,25 +24,28 @@ struct AppShell: View {
 					content(t).id(t)
 				}
 			} else {
-				Browser(library: library, tabs: tabs, login: { loggingIn = true })
+				Browser(library: library, tabs: tabs, login: { loggingIn = true }, settings: { settings = true })
 			}
 		}
 		.tint(.primary)
 		.sheet(isPresented: Binding(get: { server.isEmpty }, set: { _ in })) {
 			ServerSetup(server: $server)
 		}
-		.sheet(isPresented: $loggingIn) { LoginSheet(web: web) }
+		// while the settings are up, they present the login themselves
+		.sheet(isPresented: Binding(get: { loggingIn && !settings }, set: { loggingIn = $0 })) { LoginSheet(web: web) }
+		.sheet(isPresented: $settings) { SettingsSheet(library: library, web: web, loggingIn: $loggingIn) }
 		.task {
 			web.onLoaded = {
 				guard loggingIn else { return }
 				Task {
 					await refresh()
-					if library.failure == nil { loggingIn = false }
+					if library.failureText == nil { loggingIn = false }
 				}
 			}
 			await refresh(asking: true)
 			// checks: `-open <noteId | fileId>` opens a tab at launch
 			let args = ProcessInfo.processInfo.arguments
+			if args.contains("-settings") { settings = true }
 			if let i = args.firstIndex(of: "-open"), i + 1 < args.count {
 				let id = args[i + 1]
 				tabs.open(library.file(id) != nil ? .file(id) : .ink(id))
@@ -48,6 +53,7 @@ struct AppShell: View {
 		}
 		.onChange(of: server) { _, s in
 			guard !s.isEmpty else { return }
+			library.reset()  // another server: nothing of the old one's tree shows meanwhile
 			Task { await refresh(asking: true) }
 		}
 		.onChange(of: phase) { _, p in if p == .active { Task { await refresh() } } }
@@ -65,7 +71,7 @@ struct AppShell: View {
 	private func refresh(asking: Bool = false) async {
 		await library.refresh()
 		if asking && library.needsLogin { loggingIn = true }
-		guard library.failure == nil else { return }
+		guard library.failureText == nil else { return }
 		let ids = Set(library.notes.map(\.id)).union(library.files.map(\.id))
 		tabs.close(ids: Set(tabs.items.map(\.id)).subtracting(ids))
 	}
@@ -90,14 +96,12 @@ private struct ServerSetup: View {
 			}
 			.navigationTitle("Server")
 			.navigationBarTitleDisplayMode(.inline)
-			.toolbar { Button("Continue", action: save).disabled(URL(string: text)?.host() == nil) }
+			.toolbar { Button("Continue", action: save).disabled(Server.normalized(text) == nil) }
 		}
 		.interactiveDismissDisabled()
 	}
 
 	private func save() {
-		let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-		guard URL(string: t)?.host() != nil else { return }
-		server = t.hasSuffix("/") ? String(t.dropLast()) : t
+		if let t = Server.normalized(text) { server = t }
 	}
 }

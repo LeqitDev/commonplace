@@ -22,7 +22,6 @@
 	import type { SearchHit } from '#lib/types.ts';
 	import Link from '@lucide/svelte/icons/link';
 	import Ellipsis from '@lucide/svelte/icons/ellipsis';
-	import AppInset from '#lib/components/app/AppInset.svelte';
 
 	const id = $derived(page.params.id!);
 	let loaded: string | null = $state(null);
@@ -105,7 +104,6 @@
 		<div
 			class="flex min-h-15 flex-wrap items-center gap-x-2 gap-y-1.5 border-b py-2.5 pr-4 pl-6 text-[13px]"
 		>
-			<AppInset />
 			<a
 				href={project ? `/projects/${project.id}` : '/notes'}
 				class="flex shrink-0 items-center gap-1.5 text-muted-foreground hover:text-foreground"

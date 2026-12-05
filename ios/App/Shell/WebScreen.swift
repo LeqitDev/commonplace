@@ -32,6 +32,14 @@ final class Web: NSObject, WKNavigationDelegate, WKHTTPCookieStoreObserver {
 		view.load(URLRequest(url: base))
 	}
 
+	/// Logs out: the web view's cookies and storage go (they belong to this server and its login
+	/// only), and the API calls send none from now on.
+	func logOut() async {
+		await WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+		view.load(URLRequest(url: URL(string: "about:blank")!))
+		await Server.cookies()
+	}
+
 	func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
 		if webView.url?.host() == Server.url?.host() { onLoaded?() }
 	}

@@ -15,8 +15,10 @@ final class Library {
 	private(set) var notes: [Note] = []
 	private(set) var files: [FileMeta] = []
 	private(set) var refreshing = false
-	/// Why the last refresh failed (nil after a good one).
+	/// Why the last refresh failed, when the server answered it (nil after a good one, and for
+	/// network errors: check `failureText` for "did it work").
 	private(set) var failure: Server.Failure?
+	/// Why the last refresh failed, any reason; nil after a good one.
 	private(set) var failureText: String?
 
 	var roots: [TreeRoot] { NotesTree.build(projects: projects, folders: folders, notes: notes, files: files) }
@@ -58,6 +60,15 @@ final class Library {
 	private func writeCache() {
 		let s = Snapshot(projects: projects, folders: folders, notes: notes, files: files)
 		try? JSONEncoder().encode(s).write(to: Self.cache, options: .atomic)
+	}
+
+	/// Forgets the server's tree (another server was set): nothing of the old one shows while the
+	/// new one loads or wants a login.
+	func reset() {
+		(projects, folders, notes, files) = ([], [], [], [])
+		failure = nil
+		failureText = nil
+		try? FileManager.default.removeItem(at: Self.cache)
 	}
 
 	func refresh() async {

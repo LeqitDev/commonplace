@@ -4,7 +4,8 @@
 // - "Select": tiles toggle, the bottom bar moves or deletes them;
 // - "+": New ink note, New folder, Import from Files;
 // - the title's menu renames the folder and switches the project;
-// - a long press on a tile: Rename, Move to…, Delete.
+// - a long press on a tile: Rename, Move to…, Delete;
+// - the gear at the bar's start opens the settings (server, login).
 import CommonplaceKit
 import SwiftUI
 
@@ -15,6 +16,7 @@ struct FolderView: View {
 	let folderId: String?
 	@Binding var path: [String]
 	let login: () -> Void
+	let settings: () -> Void
 	let projectMenu: () -> AnyView
 
 	@State private var selecting = false
@@ -177,6 +179,11 @@ struct FolderView: View {
 	// MARK: bar
 
 	@ToolbarContentBuilder private var toolbar: some ToolbarContent {
+		if !selecting {
+			ToolbarItem(placement: .topBarLeading) {
+				Button("Settings", systemImage: "gearshape", action: settings)
+			}
+		}
 		if selecting {
 			ToolbarItem(placement: .topBarTrailing) {
 				Button("Done") { done() }.fontWeight(.semibold)

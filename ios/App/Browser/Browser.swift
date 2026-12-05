@@ -10,6 +10,8 @@ struct Browser: View {
 	let tabs: Tabs
 	/// Opens the login sheet (the failure banner's button).
 	let login: () -> Void
+	/// Opens the settings (the bar's gear).
+	let settings: () -> Void
 	/// A project id, "unfiled", or "" = the first project.
 	@AppStorage("browser.project") private var chosen = ""
 	@State private var path: [String] = UserDefaults.standard.stringArray(forKey: "browser.path") ?? []
@@ -33,7 +35,7 @@ struct Browser: View {
 
 	private func folder(_ id: String?) -> some View {
 		FolderView(
-			library: library, tabs: tabs, projectId: projectId, folderId: id, path: $path, login: login,
+			library: library, tabs: tabs, projectId: projectId, folderId: id, path: $path, login: login, settings: settings,
 			projectMenu: { AnyView(projectMenu) })
 	}
 

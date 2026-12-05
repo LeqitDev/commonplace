@@ -103,7 +103,7 @@ Small and backwards compatible; old data needs no conversion.
 4. `src/lib/server/db.ts` `indexers.notes`: body of an ink note = `ink.text` + text items (`inkText()`).
 5. `src/lib/ink.ts`: types, `tileOf()`, `spline()` (samples of the B-spline), `outline(stroke)` (variable-width outline of the samples via `perfect-freehand`, already in the tree through Excalidraw; added as a direct devDependency), `inkText()`.
 6. **Module `ink`** (`requires: ['notes']`, `src/modules/ink/`): `module.ts` adds a `noteTypes` entry `{ type: 'ink', label: 'Ink note', editor: InkNote }`, which alone covers the "new" menus (`NewNoteMenu`, `FolderTree`), the editor on the note page and the "needs a module" fallback; no `fromMarkdown`, so the note page shows no type toggle. `InkViewer.svelte` (read-only): one transformed layer; pan/zoom with wheel + `touchMove()` from `canvas.ts`; items as DOM (`<img>`, pdfjs page canvases rendered when visible, `<iframe src="/embed/note/<id>">` for md notes, `<img>`/`<video>`/`<audio>`/link for files, `marked` for text boxes); strokes as one `<svg>` per visible tile (marker ink = low opacity + `mix-blend-mode: multiply`). Refetches the note on tab focus. `embed/note/[id]`: ink note → its `inkText()`.
-7. **Native shell hooks** (`src/lib/native.ts`: `inApp()` = `window.webkit?.messageHandlers?.commonplace` exists, `post(msg)`), only active inside the app: the `Switcher` is hidden (the native sidebar switches apps; the project focus menu stays), the notes tree column is hidden (the tree is native), `(app)/+layout.svelte` posts `{ apps: [{ label, href }] }` from `apps()` so the native sidebar follows the modules that are on, and `InkNote` posts `{ open: id }` instead of showing the viewer.
+7. **Native shell hooks** (`src/lib/native.ts`: `inApp()` = `window.webkit?.messageHandlers?.commonplace` exists, `post(msg)`), only active inside the app: the `Switcher` is hidden (the native sidebar switches apps; the project focus menu stays), the notes tree column is hidden (the tree is native), `(app)/+layout.svelte` posts `{ apps: [{ label, href }] }` from `apps()` so the native sidebar follows the modules that are on, and `InkNote` posts `{ open: id }` instead of showing the viewer. (Removed 2026-12-05 with step 2, §3b: the app shows no web pages any more.)
 8. Docs: `MIGRATIONS.md` entry (new optional type and field, nothing to convert; deleted notes keep their files like canvases do), `CLAUDE.md` architecture section, `README.md` paragraph on the app.
 9. Tests: `tests/server.test.ts` (412 path), `tests/logic.test.ts` (`tileOf`, `spline`, `outline`, `inkText`, `pdfLayout` against the shared fixture), fixtures in `tests/fixtures/ink/` that the Swift tests read too.
 
@@ -200,7 +200,13 @@ Calls made while building:
 - **Tabs and the view persist.** Open tabs, the shown one and the library's project/path survive relaunches (`UserDefaults`: `tabs`, `browser.project`, `browser.path`). Each note's zoom and position is kept too (`viewports`), so a tab comes back where it was left.
 - **Only the shown tab is live**: switching reopens the note from the server (its files come from the cache). A tab closes when its note/file is deleted here, or is missing after a good refresh.
 - **The web view is only the login now.** When the API wants a login, a sheet loads the server's start page; it opens on its own at launch and later from the library's banner. Every page of the server that finishes loading tries the API again, and the sheet closes once it answers.
-- **Not in this round**: Today's note (an md note) and search. The web side is untouched: `inApp()`, `AppInset.svelte` and the `{ apps }`/`{ open }` posts are unused by the app now.
+- **Not in this round**: Today's note (an md note) and search.
+- **The web's hooks for the old shell are gone** (`src/lib/native.ts`, `AppInset.svelte`, the `{ apps }`/`{ open }` posts, the hidden tree column and switcher).
+- **Settings** (the gear at the start of the library's bar, `App/Shell/Settings.swift`):
+  - **Server**: the address, which can be changed. The library then forgets the old server's tree (`Library.reset()`, also its cache file), its tabs close at the next good refresh, and the login opens if the new server wants one. `ServerSetup` and Settings share `Server.normalized()`.
+  - **Account**: status (Connected / Not logged in / Can't reach the server, the reason in the footer), Log in… (the login sheet over the settings), and Log out (after a confirm). Log out clears the web view's website data, which only holds this server and its login, so the API calls send no cookies.
+  - A refresh worked when `failureText` is nil: `failure` holds only answers of the server, a network error leaves it nil.
+  - Check: `-settings` opens it at launch.
 
 Files:
 

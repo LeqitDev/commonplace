@@ -11,8 +11,6 @@
 	import { apps, appTitle, currentApp, type App } from '#lib/apps.svelte.ts';
 	import { toggle, tree } from '#lib/tree-state.svelte.ts';
 	import { ask } from '#lib/choice.svelte.ts';
-	import { inApp } from '#lib/native.ts';
-	import AppInset from './AppInset.svelte';
 	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.ts';
 	import ProjectIcon from './ProjectIcon.svelte';
 	import Ellipsis from '@lucide/svelte/icons/ellipsis';
@@ -24,8 +22,6 @@
 
 	/** `project`: show the project focus (not on the settings page). */
 	let { project = true }: { project?: boolean } = $props();
-	/** In the iPad app its sidebar switches apps: only the project focus is left. */
-	const native = inApp();
 
 	// The pane starts at the page corner: the trigger sits 10px below the top and 12px in.
 	const TOP = 10;
@@ -154,123 +150,122 @@
 
 {#if !ui.focus}
 	<div class="flex shrink-0 items-center gap-0.5 text-[13px]">
-		<AppInset />
-		{#if !native}<div
-				class="relative {open ? 'z-30' : 'z-[1]'}"
-				role="presentation"
-				onpointerleave={(e) => e.pointerType === 'mouse' && close()}
-				onfocusout={(e) => !e.currentTarget.contains(e.relatedTarget as Node) && close()}
-				{onkeydown}
-				{onwheel}
+		<div
+			class="relative {open ? 'z-30' : 'z-[1]'}"
+			role="presentation"
+			onpointerleave={(e) => e.pointerType === 'mouse' && close()}
+			onfocusout={(e) => !e.currentTarget.contains(e.relatedTarget as Node) && close()}
+			{onkeydown}
+			{onwheel}
+		>
+			<div
+				aria-hidden="true"
+				class="sw-pane absolute rounded-br-2xl bg-panel"
+				style:top="-{TOP}px"
+				style:left="-{LEFT}px"
+				style:width="{size.w}px"
+				style:height="{size.h}px"
+				style:transform={open ? 'none' : closedScale}
+				style:opacity={open ? 1 : 0}
+				style:pointer-events={open ? 'auto' : 'none'}
+			></div>
+
+			<button
+				bind:offsetWidth={trigW}
+				class="relative flex h-10 items-center gap-2.5 rounded-[10px] pr-2.5 pl-1.5 transition-colors {open
+					? ''
+					: 'hover:bg-muted'}"
+				aria-haspopup="true"
+				aria-expanded={open}
+				title="Switch app"
+				onpointerenter={enter}
+				onclick={tap}
 			>
+				<span class="grid size-7 shrink-0 place-items-center rounded-lg bg-muted"
+					><shown.icon class="size-4" /></span
+				>
+				<span
+					class="text-sm font-semibold whitespace-nowrap"
+					style:visibility={roll && open ? 'hidden' : 'visible'}>{cur.label}</span
+				>
+			</button>
+
+			{#if roll}
+				<!-- the name as a wheel: the next names peek below -->
+				<div
+					class="absolute top-0 left-11 h-25 w-45 overflow-hidden"
+					style:pointer-events={open ? 'auto' : 'none'}
+					style:opacity={open ? 1 : 0}
+				>
+					{#each list as a, i (a.label)}
+						{@const d = i - at}
+						{@const live = open && d >= 0 && d <= 2}
+						<svelte:element
+							this={a.href ? 'a' : 'button'}
+							href={a.href}
+							role={a.href ? undefined : 'button'}
+							tabindex={open && d === 0 ? 0 : -1}
+							aria-current={a === cur ? 'page' : undefined}
+							title={appTitle(a)}
+							class="sw-roll absolute top-0 left-0 flex h-10 items-center gap-2 text-sm font-semibold whitespace-nowrap"
+							style:transform="translateY({d * 30}px)"
+							style:opacity={!open ? 0 : d === 0 ? 1 : d === 1 ? 0.5 : d === 2 ? 0.22 : 0}
+							style:pointer-events={live ? 'auto' : 'none'}
+							onclick={(e: MouseEvent) => {
+								if (i !== at) {
+									e.preventDefault();
+									idx = i;
+								} else launch(a, e);
+							}}
+							>{a.label}{#if a.badge?.()}<span
+									class="text-[11.5px] font-normal text-muted-foreground tabular-nums"
+									>{a.badge?.()}</span
+								>{/if}</svelte:element
+						>
+					{/each}
+				</div>
 				<div
 					aria-hidden="true"
-					class="sw-pane absolute rounded-br-2xl bg-panel"
-					style:top="-{TOP}px"
-					style:left="-{LEFT}px"
-					style:width="{size.w}px"
-					style:height="{size.h}px"
-					style:transform={open ? 'none' : closedScale}
+					class="sw-row absolute top-26 left-11 text-[11px] whitespace-nowrap text-muted-foreground"
 					style:opacity={open ? 1 : 0}
-					style:pointer-events={open ? 'auto' : 'none'}
-				></div>
-
-				<button
-					bind:offsetWidth={trigW}
-					class="relative flex h-10 items-center gap-2.5 rounded-[10px] pr-2.5 pl-1.5 transition-colors {open
-						? ''
-						: 'hover:bg-muted'}"
-					aria-haspopup="true"
-					aria-expanded={open}
-					title="Switch app"
-					onpointerenter={enter}
-					onclick={tap}
 				>
-					<span class="grid size-7 shrink-0 place-items-center rounded-lg bg-muted"
-						><shown.icon class="size-4" /></span
-					>
-					<span
-						class="text-sm font-semibold whitespace-nowrap"
-						style:visibility={roll && open ? 'hidden' : 'visible'}>{cur.label}</span
-					>
-				</button>
-
-				{#if roll}
-					<!-- the name as a wheel: the next names peek below -->
-					<div
-						class="absolute top-0 left-11 h-25 w-45 overflow-hidden"
-						style:pointer-events={open ? 'auto' : 'none'}
-						style:opacity={open ? 1 : 0}
-					>
-						{#each list as a, i (a.label)}
-							{@const d = i - at}
-							{@const live = open && d >= 0 && d <= 2}
-							<svelte:element
-								this={a.href ? 'a' : 'button'}
-								href={a.href}
-								role={a.href ? undefined : 'button'}
-								tabindex={open && d === 0 ? 0 : -1}
-								aria-current={a === cur ? 'page' : undefined}
-								title={appTitle(a)}
-								class="sw-roll absolute top-0 left-0 flex h-10 items-center gap-2 text-sm font-semibold whitespace-nowrap"
-								style:transform="translateY({d * 30}px)"
-								style:opacity={!open ? 0 : d === 0 ? 1 : d === 1 ? 0.5 : d === 2 ? 0.22 : 0}
-								style:pointer-events={live ? 'auto' : 'none'}
-								onclick={(e: MouseEvent) => {
-									if (i !== at) {
-										e.preventDefault();
-										idx = i;
-									} else launch(a, e);
-								}}
-								>{a.label}{#if a.badge?.()}<span
-										class="text-[11.5px] font-normal text-muted-foreground tabular-nums"
-										>{a.badge?.()}</span
-									>{/if}</svelte:element
-							>
-						{/each}
-					</div>
-					<div
-						aria-hidden="true"
-						class="sw-row absolute top-26 left-11 text-[11px] whitespace-nowrap text-muted-foreground"
-						style:opacity={open ? 1 : 0}
-					>
-						Scroll or ↑ ↓ to roll, click to open
-					</div>
-				{:else}
-					<div
-						role="group"
-						aria-label="Apps"
-						class="sw-row absolute top-11.5 left-0 flex gap-1"
-						style:opacity={open ? 1 : 0}
-						style:transform={open ? 'none' : 'translateY(-8px) scale(.96)'}
-						style:pointer-events={open ? 'auto' : 'none'}
-					>
-						{#each tiles as a (a.label)}
-							{@const n = a.badge?.()}
-							<a
-								href={a.href}
-								tabindex={open ? 0 : -1}
-								title={appTitle(a)}
-								class="relative flex h-16 w-18 flex-col items-center justify-center gap-1.5 rounded-[10px] text-xs text-muted-foreground transition-colors hover:bg-muted"
-							>
-								<a.icon class="size-5 text-foreground" />{a.label}
-								{#if n}<span class="absolute top-1.5 right-2 text-[10.5px] tabular-nums">{n}</span
-									>{/if}
-							</a>
-						{/each}
-						<button
+					Scroll or ↑ ↓ to roll, click to open
+				</div>
+			{:else}
+				<div
+					role="group"
+					aria-label="Apps"
+					class="sw-row absolute top-11.5 left-0 flex gap-1"
+					style:opacity={open ? 1 : 0}
+					style:transform={open ? 'none' : 'translateY(-8px) scale(.96)'}
+					style:pointer-events={open ? 'auto' : 'none'}
+				>
+					{#each tiles as a (a.label)}
+						{@const n = a.badge?.()}
+						<a
+							href={a.href}
 							tabindex={open ? 0 : -1}
-							aria-haspopup="dialog"
-							title="All apps"
-							class="flex h-16 w-18 flex-col items-center justify-center gap-1.5 rounded-[10px] text-xs text-muted-foreground transition-colors hover:bg-muted"
-							onclick={more}><Ellipsis class="size-5" />More</button
+							title={appTitle(a)}
+							class="relative flex h-16 w-18 flex-col items-center justify-center gap-1.5 rounded-[10px] text-xs text-muted-foreground transition-colors hover:bg-muted"
 						>
-					</div>
-				{/if}
-			</div>{/if}
+							<a.icon class="size-5 text-foreground" />{a.label}
+							{#if n}<span class="absolute top-1.5 right-2 text-[10.5px] tabular-nums">{n}</span
+								>{/if}
+						</a>
+					{/each}
+					<button
+						tabindex={open ? 0 : -1}
+						aria-haspopup="dialog"
+						title="All apps"
+						class="flex h-16 w-18 flex-col items-center justify-center gap-1.5 rounded-[10px] text-xs text-muted-foreground transition-colors hover:bg-muted"
+						onclick={more}><Ellipsis class="size-5" />More</button
+					>
+				</div>
+			{/if}
+		</div>
 
 		{#if project}
-			{#if !native}<span aria-hidden="true" class="px-0.5 text-line2">/</span>{/if}
+			<span aria-hidden="true" class="px-0.5 text-line2">/</span>
 			<DropdownMenu.Root>
 				<DropdownMenu.Trigger
 					class="group flex h-8.5 items-center gap-1.75 rounded-lg px-2 whitespace-nowrap text-muted-foreground transition-colors hover:bg-muted data-[state=open]:bg-muted"
