@@ -12,6 +12,7 @@
 	import { toggle, tree } from '#lib/tree-state.svelte.ts';
 	import { ask } from '#lib/choice.svelte.ts';
 	import { inApp } from '#lib/native.ts';
+	import AppInset from './AppInset.svelte';
 	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.ts';
 	import ProjectIcon from './ProjectIcon.svelte';
 	import Ellipsis from '@lucide/svelte/icons/ellipsis';
@@ -153,6 +154,7 @@
 
 {#if !ui.focus}
 	<div class="flex shrink-0 items-center gap-0.5 text-[13px]">
+		<AppInset />
 		{#if !native}<div
 				class="relative {open ? 'z-30' : 'z-[1]'}"
 				role="presentation"

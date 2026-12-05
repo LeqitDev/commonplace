@@ -1,4 +1,4 @@
-// Ink lab: GPU textures of the items' content (PDF pages, images) for `InkView`. Rendering never
+// Ink editor: GPU textures of the items' content (PDF pages, images) for `InkView`. Rendering never
 // blocks a frame: CoreGraphics draws on a serial background queue (which owns the CGPDFDocuments
 // and image sources), the texture is filled there, and the view gets a frame when it arrived.
 // Until then an item shows white (a page) or nothing (an image).

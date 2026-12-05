@@ -1,4 +1,4 @@
-// Ink lab: our own ink engine on Metal (the note editor's ink view).
+// Ink editor: our own ink engine on Metal (the note editor's ink view).
 // The strokes and their editing live in `InkDocument` (CommonplaceKit); this view draws them,
 // handles the Pencil and the tools (pen, eraser, lasso) and paces frames.
 // Strokes are in document points; the camera (`screen = doc · zoom + translate`, set by the scroll
@@ -416,7 +416,7 @@ final class InkView: UIView {
 	func copySelection() -> InkClip? { hasSelection ? doc.clip(selection, items: selectedItems) : nil }
 
 	/// Pastes a clip centred on a screen point (the middle of the view without one) and selects
-	/// it. The files of its items must be registered with `pages` first (`LabModel.paste`).
+	/// it. The files of its items must be registered with `pages` first (`EditorModel.paste`).
 	func paste(_ clip: InkClip, at screen: CGPoint? = nil) {
 		guard live == nil else { return }
 		deselect()

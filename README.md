@@ -33,7 +33,7 @@ More in [`screenshots/`](screenshots/) (task list, month view, project page, sea
 - **Tasks**: inbox, subtasks, status, priority, deadlines, estimates, recurrence, browser reminders. Drag them onto the calendar to schedule them.
 - **Notes**: a tree per project with folders and uploaded files. Markdown notes use our own live-preview editor (CodeMirror 6: tables, math via Typst, code highlighting, images, folding), with daily notes and templates.
 - **Canvas**: Excalidraw drawings with images, PDFs as drawable pages and embedded notes, plus a pen toolbar for the iPad.
-- **Ink notes** (in progress): handwritten notes from a native iPad app (PencilKit) on an endless canvas with PDFs, images and notes, shown read-only in the web app. See `docs/native_swift.md`.
+- **Ink notes** (in progress): handwritten notes from a native iPad app (its own Metal ink engine) on an endless canvas with PDFs and images, shown read-only in the web app. See `docs/native_swift.md`.
 - **Flashcards**: decks with Typst-rendered cards, reviewed with FSRS scheduling.
 - **Mail**: IMAP / SMTP accounts (Gmail, iCloud, any IMAP server).
   - Keyboard triage, "later" times that show in the calendar, writing in markdown, tracked replies.
@@ -158,11 +158,11 @@ Nothing is deleted either way: data of a left-out or switched-off module stays i
 
 ### iPad app (ink notes)
 
-`ios/` holds a native iPad app (SwiftUI + PencilKit, iPadOS 26) that writes ink notes into the same notes tree and shows the rest of Commonplace in a web view. It is built and installed from Xcode 26 with a free Apple ID (installs run 7 days, then run it from Xcode again):
+`ios/` holds a native iPad app (SwiftUI + its own Metal ink engine, iPadOS 26): a sidebar with the notes tree and the web app's sections, ink notes in the native editor (saved automatically), and the rest of Commonplace (markdown notes, calendar, mail, …) in a web view. It is built and installed from Xcode 26 with a free Apple ID (installs run 7 days, then run it from Xcode again):
 
 1. Copy `ios/Local.example.xcconfig` to `ios/Local.xcconfig` and fill in your team id and a bundle id prefix (or pick your personal team under Signing & Capabilities once).
 2. Open `ios/Commonplace.xcodeproj`, choose the iPad as the destination, Run.
-3. On first launch, enter the server URL. Behind Authelia you log in inside the app; the API calls use that session. The server must be HTTPS, or a `.local` name on your network (e.g. `bun run dev --host` on your Mac).
+3. On first launch, enter the server URL. Behind Authelia you log in inside the app (the first page shows the login); the API calls use that session. The server must be HTTPS, or a `.local` name on your network (e.g. `bun run dev --host` on your Mac).
 
 Status and plan: `docs/native_swift.md`.
 

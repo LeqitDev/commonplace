@@ -1,5 +1,5 @@
-// Ink lab: pan, zoom and the editing overlay for our engine. A transparent UIScrollView lies over
-// the Metal view (as the item layer follows the PKCanvasView in the M0 spike): fingers pan and
+// Ink editor: pan, zoom and the editing overlay for our engine. A transparent UIScrollView lies over
+// the Metal view (as the item layer followed the PKCanvasView in the M0 spike): fingers pan and
 // pinch it with the system's momentum and bounce, its offset and zoom become the ink view's
 // camera, and the touches its gestures don't take (the Pencil, a finger on the selection, one
 // finger with "Fingers draw") go on to the ink view. Between the two lies the overlay (lasso,

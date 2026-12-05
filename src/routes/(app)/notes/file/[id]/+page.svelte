@@ -6,6 +6,7 @@
 	import { deleteFile } from '#modules/notes/tree.svelte.ts';
 	import Download from '@lucide/svelte/icons/download';
 	import Trash from '@lucide/svelte/icons/trash-2';
+	import AppInset from '#lib/components/app/AppInset.svelte';
 
 	const file = $derived(db.files.items[page.params.id!]);
 	const src = $derived(file && `/files/${file.id}`);
@@ -32,6 +33,7 @@
 {#if file}
 	<div class="flex h-full min-h-0 flex-col">
 		<div class="flex items-center gap-3 border-b px-6 py-3">
+			<AppInset />
 			<input
 				class="min-w-0 flex-1 bg-transparent text-lg font-semibold outline-none"
 				value={file.name}

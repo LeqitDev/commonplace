@@ -962,3 +962,48 @@ private func widePen() -> PenSettings {
 	let (pasted, _) = back.paste(clip, at: SIMD2(500, 500))
 	#expect(pasted.compactMap { id in back.strokes.first { $0.id == id }?.pen } == pens)
 }
+
+// MARK: the notes tree and saving notes
+
+@Test func notesTreeFollowsTheWebsOrder() {
+	let projects = [
+		Project(id: "b", name: "beta"), Project(id: "a", name: "Alpha"), Project(id: "x", name: "Old", archived: true),
+	]
+	let folders = [
+		Folder(id: "f2", name: "Zeta", parentId: nil, projectId: "a"), Folder(id: "f1", name: "Eins", parentId: nil, projectId: "a"),
+		Folder(id: "f3", name: "Inner", parentId: "f1", projectId: "a"),
+		Folder(id: "loop", name: "Loop", parentId: "loop", projectId: nil),  // its own parent: never shown
+	]
+	let notes = [
+		Note(id: "n2", title: "b note", type: "md", folderId: nil, projectId: "a"),
+		Note(id: "n1", title: "A note", type: "ink", folderId: nil, projectId: "a"),
+		Note(id: "n3", title: "deep", type: "ink", folderId: "f3", projectId: "a"),
+		Note(id: "d", title: "2026-12-04", type: "md", projectId: nil, daily: "2026-12-04"),
+		Note(id: "u", title: "loose", type: "md"),
+		Note(id: "gone", title: "archived", type: "md", projectId: "x"),
+	]
+	let files = [
+		FileMeta(id: "p", name: "paper.pdf", mime: "application/pdf", size: 1, tree: true, projectId: "a"),
+		FileMeta(id: "img", name: "inline.png", mime: "image/png", size: 1),  // not a tree file
+	]
+	let roots = NotesTree.build(projects: projects, folders: folders, notes: notes, files: files)
+	#expect(roots.map(\.id) == ["project:a", "project:b", "unfiled"])
+	#expect(roots[0].children.map(\.id) == ["folder:f1", "folder:f2", "note:n1", "note:n2", "file:p"])
+	#expect(roots[0].children[0].children?.first?.children?.map(\.id) == ["note:n3"])
+	#expect(roots[0].children[2].children == nil)
+	#expect(roots[2].children.map(\.id) == ["note:u"])  // no daily note, no folder cycle
+}
+
+@Test func savingKeepsStrokesTheAppDoesntDraw() throws {
+	let tile = try JSONDecoder().decode(InkTile.self, from: fixture("tile-0,0.json"))
+	let foreign = tile.strokes.filter { $0.ink != "cp" }
+	try #require(!foreign.isEmpty)
+	let doc = InkDocument(settings: plainPen())
+	doc.add(InkCoding.quantized(row(10, at: SIMD2(5000, 5000))), color: [0, 0, 0, 1])
+	let tiles = InkCoding.tiles(doc, keeping: foreign)
+	let saved = tiles.values.flatMap(\.strokes)
+	#expect(saved.filter { $0.ink != "cp" } .map(\.id).sorted() == foreign.map(\.id).sorted())
+	#expect(saved.filter { $0.ink == "cp" }.count == 1)
+	// the PencilKit strokes stay in the tile they came from, ours went to its own
+	#expect(tiles.count == 2 && tiles["0,0"]?.strokes.allSatisfy { $0.ink != "cp" } == true)
+}

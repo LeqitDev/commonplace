@@ -109,6 +109,32 @@ Small and backwards compatible; old data needs no conversion.
 
 ## 3. The app (`ios/`)
 
+**As built (step 1, 2026-12-04; M3 with the own engine of §4a instead of PencilKit).** The plan below was written for PencilKit; what exists:
+
+- `App/CommonplaceApp.swift`: the shell, or with any `-lab…` argument the editor alone on a scratch page (the demos of §4a).
+- `App/Core/`:
+  - `Server.swift`: the server URL (`UserDefaults["server"]`, asked on first launch) and `get/list/write/upload`.
+    - API requests use their own `URLSession` without a cookie store. They send exactly the web view's cookies for the server, in a Cookie header (re-read when WebKit reports a change), and don't follow redirects to other hosts.
+    - This fixed "not logged in" after a working web login (2026-12-04): before, requests that followed the redirect to the login portal kept that portal's cookies in `HTTPCookieStorage.shared` beside the copied session. Reproduced with a fake login proxy whose portal hands out an anonymous session cookie.
+    - A cross-host redirect, a 401 or HTML where JSON was expected reads as "not logged in", together with the cookie names sent and the answer.
+    - Authelia's session cookie without "Remember me" lives only as long as the app runs, as in a browser: after quitting, the web view asks for the login again.
+  - `Files.swift`: the item file cache `Caches/files/<id>`; uploads go into the tree beside the note.
+  - `Library.swift`: projects, folders, notes (`omit=content,scene,ink`), tree files; cached in `Caches/library.json`. It also holds the tree actions as on the web: new ink note/folder, rename, move (contents follow), delete (a folder's contents move up, a deck takes its cards), and today's note (created from `dailyTemplate`).
+- `App/Shell/`:
+  - `AppShell.swift`: `NavigationSplitView`, `.prominentDetail`, so the sidebar slides over the note in portrait and closes when something is picked.
+  - `Sidebar.swift`: the web's `{ apps }` entries, Today's note, then `NotesTree.build` (CommonplaceKit, tested; the web's order). It has context menus, swipe to delete and a Move sheet, and remembers what is open.
+  - `WebScreen.swift`: one shared `WKWebView`, which receives `{ open }` and `{ apps }`. Over web pages the native bar is hidden and a glass sidebar button floats at the top left, where the web leaves room inside the app (`AppInset.svelte` in the switcher and on the note and file pages).
+- `App/Editor/` (the former `Lab/`):
+  - `NoteEditor.swift`: `EditorModel` + view. It **autosaves** 2 s after the last change (a change = `doc.version`, the stroke count, the last stroke's id or the item count changed; polled every 0.5 s), when the note is left and when the app goes to the background. "Saved / Edited / Saving… / Not saved · Retry" shows beside the sidebar button. A failed save retries after 30 s. Below 760 pt of width the tool options fold into one button.
+  - `NoteSync.swift`: open/save any ink note. **Strokes it can't draw (PencilKit ones of M0 notes) are kept** and saved with the rest (`InkCoding.tiles(doc, keeping:)`). A note deleted elsewhere isn't recreated (only the lab's `ink-lab` is).
+  - `InkView`, `InkCanvas`, `PageCache`.
+- Removed: the M0 spike (`Spike.swift`, `StrokeCoding.swift`, `LoginTest.swift`).
+- Checks in the Simulator: `-server <url>` (UserDefaults' argument domain) and `-open <noteId | /path>`; with `-demoStrokes` an opened ink note gets the demo strokes, which autosave saves.
+
+Not yet (next steps): offline cache, outbox and 412 merge (M6; today a 412 is read again once, with our ink on top); md note cards, files and text boxes as items (M5); handwriting search (M7).
+
+**The original plan:**
+
 ```
 ios/
   Commonplace.xcodeproj        app target, iPadOS 26, Swift 6; hand-written with synchronized folders

@@ -112,8 +112,9 @@ public enum InkCoding {
 		return (samples, t, color(s.color), pen.settings, s.z, s.on)
 	}
 
-	/** The document's strokes in tiles, ready to upload (`Tiles.data`/`Tiles.id` per tile). */
-	public static func tiles(_ doc: InkDocument) -> [String: InkTile] {
-		Tiles.bucket(doc.strokes.map { encode($0) })
+	/** The document's strokes in tiles, ready to upload (`Tiles.data`/`Tiles.id` per tile), with
+	 * `keeping`: strokes the app doesn't draw (PencilKit ones of older notes), stored as they came. */
+	public static func tiles(_ doc: InkDocument, keeping: [InkStroke] = []) -> [String: InkTile] {
+		Tiles.bucket(doc.strokes.map { encode($0) } + keeping)
 	}
 }
