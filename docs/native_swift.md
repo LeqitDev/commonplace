@@ -14,7 +14,7 @@ Decisions taken with the user:
 | Topic   | Decision                                                                                                                                                                               |
 | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Format  | New note type `ink` with its own format; web gets a read-only viewer; the format leaves room for the web to add/move items (not strokes) later. Excalidraw canvases stay untouched.    |
-| Scope   | Native notes tree + native ink canvas; everything else is the web app in a `WKWebView` (re-confirmed 2026-11-29 after the Header-shell redesign).                                      |
+| Scope   | Native notes tree + native ink canvas; everything else is the web app in a `WKWebView` (re-confirmed 2026-11-29 after the Header-shell redesign); since step 2 (2026-12-05, §3b) the app shows **only notes**: a native library and tabs, the web view only for the login.                                      |
 | Offline | Notes that were opened are cached; offline edits are queued and sent later. Server gets a version check on save.                                                                       |
 | Build   | Mac with **Xcode 26**, **free Apple ID**: installs expire after 7 days (re-run from Xcode; app data stays), no TestFlight, so no capabilities that need a paid account (push, iCloud). |
 | Target  | **iPadOS 26** (the user's iPad), Swift 6 language mode.                                                                                                                                |
@@ -109,7 +109,7 @@ Small and backwards compatible; old data needs no conversion.
 
 ## 3. The app (`ios/`)
 
-**As built (step 1, 2026-12-04; M3 with the own engine of §4a instead of PencilKit).** The plan below was written for PencilKit; what exists:
+**As built (step 1, 2026-12-04; M3 with the own engine of §4a instead of PencilKit).** The plan below was written for PencilKit; what exists (the shell, Today's note and the web pages were replaced in step 2, §3b):
 
 - `App/CommonplaceApp.swift`: the shell, or with any `-lab…` argument the editor alone on a scratch page (the demos of §4a).
 - `App/Core/`:
@@ -177,6 +177,52 @@ The project file uses Xcode 16+ synchronized folder groups, so a new Swift file 
 **Offline and conflicts**: per opened note the store keeps the last server version (base), the local version and the files. The outbox is replayed when `NWPathMonitor` reports a connection and on foreground. On `412` the app fetches the remote doc and merges three ways: items by id, tiles by key; a tile changed on both sides is merged per stroke id (local deletions since base are respected, local wins on the same stroke). A 412 from a title change on the web merges trivially (remote `ink` = base) and is resent. Notes created offline get a client id and are POSTed later. A cached note whose `updatedAt` in the list differs is refreshed on open. Notes never opened are not available offline.
 
 **Search**: after a save, changed tiles are rendered to an image and run through Vision text recognition (languages en + de); the joined result goes to `ink.text`, so handwriting is found by Commonplace's search.
+
+## 3b. Step 2: notes only, library and tabs (2026-12-05)
+
+The user's call: the app shows only notes, natively and made for the iPad. A tree in a sidebar with context menus doesn't suit it; the web pages (calendar, mail, md notes, files) go. This first round shows **ink notes and tree files** (PDFs, images, any other upload), not md, canvas or deck notes.
+
+Decisions (user's):
+
+- **Library = home**, like the Files app: one screen per folder (`NavigationStack`); back steps out of folders only.
+- **Project picker** in the bar: the title is a menu (`toolbarTitleMenu`) with the projects (ungrouped first, then one section per group), Unfiled, and the archived ones in a submenu. In a folder, the same menu also offers Rename.
+- **Tabs**: our own strip, one tab shown at a time (side by side comes later). The library hides the strip; a "back to note" button in its bar returns to the last tab, and the strip's grid button goes to the library.
+- **Actions, Files-app style**:
+  - "Select": tiles toggle, the bottom bar moves or deletes them.
+  - "+": New ink note (asks the name, opens its tab), New folder, Import from Files (any type, several at once, into the folder shown).
+  - Long press on a tile: Rename, Move to…, Delete, as a shortcut.
+
+Calls made while building:
+
+- **Grid of tiles**. Folders show their item count; ink notes are a blank page with the pen. Tree files show a QuickLook thumbnail: PDFs and images up to 30 MB are fetched for it, other files only once cached.
+- **Folders always show**, even with only md notes inside (hiding them would make moves and deletes surprising).
+- **QuickLook shows every non-ink file** in its tab, from a copy named like the file (`Files.local`: `Caches/open/<id>/<name>`, since QuickLook goes by the extension), with Share in the bar.
+- **Tabs and the view persist.** Open tabs, the shown one and the library's project/path survive relaunches (`UserDefaults`: `tabs`, `browser.project`, `browser.path`). Each note's zoom and position is kept too (`viewports`), so a tab comes back where it was left.
+- **Only the shown tab is live**: switching reopens the note from the server (its files come from the cache). A tab closes when its note/file is deleted here, or is missing after a good refresh.
+- **The web view is only the login now.** When the API wants a login, a sheet loads the server's start page; it opens on its own at launch and later from the library's banner. Every page of the server that finishes loading tries the API again, and the sheet closes once it answers.
+- **Not in this round**: Today's note (an md note) and search. The web side is untouched: `inApp()`, `AppInset.svelte` and the `{ apps }`/`{ open }` posts are unused by the app now.
+
+Files:
+
+- `App/Browser/`:
+  - `Browser.swift`: the stack, project menu and path.
+  - `FolderView.swift`: the grid, Select, "+", the alerts.
+  - `MoveSheet.swift`: now for several items.
+  - `Thumbnail.swift`.
+- `App/Tabs/`:
+  - `Tabs.swift`: the model and `Viewports`.
+  - `TabStrip.swift`.
+  - `FileViewer.swift`: QuickLook.
+- `App/Shell/AppShell.swift` (library or strip + tab) and `WebScreen.swift` (`Web` + `LoginSheet`). `Sidebar.swift` is gone.
+- CommonplaceKit: `NotesTree.contents` (one level: subfolders, ink notes without daily ones, tree files) and `NotesTree.path` (back up to the root, empty on a cycle), tested.
+
+Checked in the Simulator (iPad Pro 11", scratch server, state set through `UserDefaults` and `-open`):
+- md and canvas notes don't show; thumbnails of a PNG and a PDF appear.
+- A folder's screen comes back after a relaunch.
+- Ink note, PDF and image open in tabs, which survive a relaunch.
+- Autosave still writes the ink.
+
+The library shows the "back to note" button when tabs are open (tab state passed as a launch argument). Not yet driven by taps: Select/Move/Delete, the alerts, the project menu, import, switching tabs.
 
 ## 4. Milestones
 

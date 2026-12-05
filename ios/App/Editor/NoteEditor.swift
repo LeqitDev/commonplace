@@ -120,6 +120,7 @@ final class EditorModel {
 			guard let opened = try await NoteSync.open(noteId) else { throw NoteSync.Failure.gone }
 			let missing = await fetch(files(of: opened.items))
 			ink.open(opened.strokes, items: opened.items)
+			if let c = Viewports.camera(noteId) { canvas.show(c) }  // where the note was left
 			foreign = opened.foreign
 			place = Files.Place(projectId: opened.note.projectId, folderId: opened.note.folderId)
 			loaded = true
@@ -136,6 +137,11 @@ final class EditorModel {
 		} catch {
 			state = .failed(error.localizedDescription)
 		}
+	}
+
+	/// Remembers where the note's view is (zoom, position) for the next time it opens.
+	func keepView() {
+		if loaded, let noteId { Viewports.keep(noteId, ink.camera) }
 	}
 
 	/// Marks edits and saves 2 s after the last one (a failed save tries again after 30 s).
@@ -341,7 +347,10 @@ struct NoteEditor: View {
 		.navigationBarTitleDisplayMode(.inline)
 		.toolbar { toolbar }
 		.task { await model.load() }
-		.onDisappear { Task { [model] in await model.flush(leaving: true) } }
+		.onDisappear {
+			model.keepView()
+			Task { [model] in await model.flush(leaving: true) }
+		}
 		.onChange(of: phase) { _, p in if p != .active { Task { await model.flush(leaving: false) } } }
 		.onChange(of: settings) { _, s in NoteEditor.save(s) }
 		.confirmationDialog("Clear all ink?", isPresented: $clearing, titleVisibility: .visible) {
@@ -408,7 +417,7 @@ struct NoteEditor: View {
 		}
 	}
 
-	/// "Saved" / "Edited" / "Saving…" quietly beside the sidebar button; a failure offers Retry.
+	/// "Saved" / "Edited" / "Saving…" quietly at the bar's start; a failure offers Retry.
 	@ViewBuilder private var status: some View {
 		switch model.state {
 		case .failed(let why):

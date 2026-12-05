@@ -158,7 +158,7 @@ Nothing is deleted either way: data of a left-out or switched-off module stays i
 
 ### iPad app (ink notes)
 
-`ios/` holds a native iPad app (SwiftUI + its own Metal ink engine, iPadOS 26): a sidebar with the notes tree and the web app's sections, ink notes in the native editor (saved automatically), and the rest of Commonplace (markdown notes, calendar, mail, …) in a web view. It is built and installed from Xcode 26 with a free Apple ID (installs run 7 days, then run it from Xcode again):
+`ios/` holds a native iPad app (SwiftUI + its own Metal ink engine, iPadOS 26): a notes library in the style of the Files app (one screen per folder, a project menu), ink notes in the native editor (saved automatically) and PDFs, images and other files in QuickLook, opened as tabs. Markdown notes and the rest of Commonplace stay in the web app. It is built and installed from Xcode 26 with a free Apple ID (installs run 7 days, then run it from Xcode again):
 
 1. Copy `ios/Local.example.xcconfig` to `ios/Local.xcconfig` and fill in your team id and a bundle id prefix (or pick your personal team under Signing & Capabilities once).
 2. Open `ios/Commonplace.xcodeproj`, choose the iPad as the destination, Run.

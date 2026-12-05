@@ -1,7 +1,9 @@
 // The notes tree as the web shows it (src/routes/(app)/notes/+layout.svelte, FolderTree.svelte):
 // one root per project that isn't archived (by name), then Unfiled; inside, folders (by name,
 // nested), then notes (daily notes are left out: they have "Today's note"), then the files
-// uploaded into the tree. The sidebar and the "Move to…" sheet both read it.
+// uploaded into the tree. The "Move to…" sheet reads it; the file browser reads one level at a
+// time (`contents`: only ink notes, the app shows no md/canvas/deck notes yet) and walks back up
+// with `path`.
 import Foundation
 
 public indirect enum TreeNode: Equatable, Sendable, Identifiable {
@@ -37,6 +39,34 @@ public enum NotesTree {
 		return live.map { p in
 			TreeRoot(project: p, children: level(p.id, nil, folders, notes, files, seen: []))
 		} + [TreeRoot(project: nil, children: level(nil, nil, folders, notes, files, seen: []))]
+	}
+
+	/// One level of the browser: subfolders (by name, without their contents), ink notes, then
+	/// the tree files of a project root (`folder` nil) or folder. Daily notes are left out.
+	public static func contents(
+		project: String?, folder: String?, folders: [Folder], notes: [Note], files: [FileMeta]
+	) -> [TreeNode] {
+		let here = { (p: String?, f: String?) in (p ?? nil) == project && (f ?? nil) == folder }
+		let subs = folders.filter { here($0.projectId, $0.parentId) && $0.id != folder }.sorted { order($0.name, $1.name) }
+		let ink = notes.filter { $0.type == "ink" && $0.daily == nil && here($0.projectId, $0.folderId) }.sorted { order($0.title, $1.title) }
+		let tree = files.filter { $0.tree == true && here($0.projectId, $0.folderId) }.sorted { order($0.name, $1.name) }
+		return subs.map { .folder($0, children: []) } + ink.map(TreeNode.note) + tree.map(TreeNode.file)
+	}
+
+	/// The folders from the project root down to `folder` (itself last); empty for a root or when
+	/// the chain doesn't reach a root (a missing folder, a cycle).
+	public static func path(to folder: String?, folders: [Folder]) -> [Folder] {
+		var out: [Folder] = []
+		var seen = Set<String>()
+		var cur = folder
+		while let id = cur {
+			// a cycle or a missing folder: no way back to a root
+			guard !seen.contains(id), let f = folders.first(where: { $0.id == id }) else { return [] }
+			seen.insert(id)
+			out.append(f)
+			cur = f.parentId
+		}
+		return out.reversed()
 	}
 
 	private static func order(_ a: String, _ b: String) -> Bool { a.localizedStandardCompare(b) == .orderedAscending }

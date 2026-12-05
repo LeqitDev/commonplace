@@ -1,79 +1,77 @@
-// The app's shell (docs/native_swift.md §3): a split view with the sidebar (the web's apps and the
-// notes tree) and the detail: the native editor for an ink note, the web app for everything else.
-// Without a server it asks for one first. `-lab` skips the shell and opens the editor on a scratch
-// page for the demos (`-labDemo`, `-labEditDemo`, …); `-labSave/-labOpen <server>` talk to that
-// server's `ink-lab` note. `-open <noteId | /path>` opens a note or web page at launch (checks; with `-demoStrokes` the
-// editor adds the demo strokes to an ink note, which autosave then saves).
+// The app's shell (docs/native_swift.md §3b): the library (`Browser`) as home, or the shown tab
+// under the tab strip: an ink note in the native editor, a tree file in QuickLook. Without a server
+// it asks for one first; when the API wants a login, the web's login opens in a sheet (at launch
+// on its own, later from the library's banner) and closes once the API answers. `-open <id>`
+// opens a note or file in a tab at launch (checks; with `-demoStrokes` the editor adds the demo
+// strokes to an ink note, which autosave then saves).
 import SwiftUI
 
 struct AppShell: View {
 	@State private var library = Library()
+	@State private var tabs = Tabs()
 	@State private var web = Web()
-	@State private var selection: Destination?
-	@State private var columns = NavigationSplitViewVisibility.all
+	@State private var loggingIn = false
 	@AppStorage("server") private var server = ""
 	@Environment(\.scenePhase) private var phase
 
 	var body: some View {
-		NavigationSplitView(columnVisibility: $columns) {
-			Sidebar(library: library, web: web, selection: $selection)
-		} detail: {
-			switch selection {
-			case .ink(let id):
-				NavigationStack { NoteEditor(noteId: id) }.id(id)
-			case .web(let path):
-				// the page has its own bar: the sidebar button floats over its top-left corner, where
-				// the web leaves room inside the app (AppInset.svelte)
-				WebScreen(web: web)
-					.ignoresSafeArea(edges: .bottom)
-					.toolbar(.hidden, for: .navigationBar)
-					.overlay(alignment: .topLeading) {
-						Button { columns = .all } label: {
-							Image(systemName: "sidebar.leading").font(.system(size: 16, weight: .medium)).frame(width: 40, height: 40)
-						}
-						.buttonStyle(.plain)
-						.glassEffect(.regular.interactive(), in: .circle)
-						.padding(.leading, 10)
-						.padding(.top, 10)
-						.accessibilityLabel("Show sidebar")
-					}
-					.onAppear { web.load(path) }
-					.onChange(of: path) { _, p in web.load(p) }
-			case nil:
-				ContentUnavailableView("Pick a note", systemImage: "pencil.and.scribble", description: Text("Or make one with the button above the tree."))
+		Group {
+			if let t = tabs.shown {
+				VStack(spacing: 0) {
+					TabStrip(tabs: tabs, library: library)
+					content(t).id(t)
+				}
+			} else {
+				Browser(library: library, tabs: tabs, login: { loggingIn = true })
 			}
 		}
-		// the sidebar slides over the note in portrait (as in Notes), so the editor keeps its width
-		.navigationSplitViewStyle(.prominentDetail)
 		.tint(.primary)
 		.sheet(isPresented: Binding(get: { server.isEmpty }, set: { _ in })) {
 			ServerSetup(server: $server)
 		}
+		.sheet(isPresented: $loggingIn) { LoginSheet(web: web) }
 		.task {
-			web.onOpen = { id in selection = .ink(id) }
-			// after a login (or any page of the app): the tree catches up if it couldn't load
-			web.onLoaded = { if library.failure != nil { Task { await library.refresh() } } }
-			await library.refresh()
-			// checks: `-open <noteId>` opens a note at launch
+			web.onLoaded = {
+				guard loggingIn else { return }
+				Task {
+					await refresh()
+					if library.failure == nil { loggingIn = false }
+				}
+			}
+			await refresh(asking: true)
+			// checks: `-open <noteId | fileId>` opens a tab at launch
 			let args = ProcessInfo.processInfo.arguments
 			if let i = args.firstIndex(of: "-open"), i + 1 < args.count {
-				let target = args[i + 1]
-				selection = target.hasPrefix("/") ? .web(target) : library.note(target).map(destination) ?? .ink(target)
+				let id = args[i + 1]
+				tabs.open(library.file(id) != nil ? .file(id) : .ink(id))
 			}
 		}
 		.onChange(of: server) { _, s in
 			guard !s.isEmpty else { return }
-			Task { await library.refresh() }
-			// shows the web app, which also brings the login when there is one
-			selection = .web("/")
+			Task { await refresh(asking: true) }
 		}
-		.onChange(of: phase) { _, p in if p == .active { Task { await library.refresh() } } }
-		// a picked note or app takes the screen (the sidebar comes back with its button)
-		.onChange(of: selection) { _, s in if s != nil { columns = .detailOnly } }
+		.onChange(of: phase) { _, p in if p == .active { Task { await refresh() } } }
+	}
+
+	@ViewBuilder private func content(_ t: Tab) -> some View {
+		switch t {
+		case .ink(let id): NavigationStack { NoteEditor(noteId: id) }
+		case .file(let id): NavigationStack { FileViewer(fileId: id, file: library.file(id)) }
+		}
+	}
+
+	/// Refreshes the library; tabs of notes and files that are gone close. `asking`: a missing
+	/// login opens the login sheet.
+	private func refresh(asking: Bool = false) async {
+		await library.refresh()
+		if asking && library.needsLogin { loggingIn = true }
+		guard library.failure == nil else { return }
+		let ids = Set(library.notes.map(\.id)).union(library.files.map(\.id))
+		tabs.close(ids: Set(tabs.items.map(\.id)).subtracting(ids))
 	}
 }
 
-/// First launch: the server's address. The login (Authelia) comes with the first page.
+/// First launch: the server's address. The login (Authelia) comes after it, when there is one.
 private struct ServerSetup: View {
 	@Binding var server: String
 	@State private var text = ""

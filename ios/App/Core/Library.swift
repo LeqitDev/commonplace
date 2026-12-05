@@ -1,11 +1,12 @@
 // The notes tree's data: projects, folders, notes (without their bodies) and the files uploaded
 // into the tree, from the generic API. Refreshed at launch, on foreground and by pulling the
-// sidebar; the last lists are kept in Caches so the tree shows at once (and while offline). The
+// library; the last lists are kept in Caches so the tree shows at once (and while offline). The
 // actions follow the web's (src/modules/notes/tree.svelte.ts): a folder's contents follow it into
 // another project, deleting a folder moves its contents up one level, a deck takes its cards
 // along, and deleting a file deletes its blob (no undo).
 import CommonplaceKit
 import Foundation
+import UniformTypeIdentifiers
 
 @Observable
 final class Library {
@@ -21,6 +22,18 @@ final class Library {
 	var roots: [TreeRoot] { NotesTree.build(projects: projects, folders: folders, notes: notes, files: files) }
 
 	func note(_ id: String) -> Note? { notes.first { $0.id == id } }
+	func file(_ id: String) -> FileMeta? { files.first { $0.id == id } }
+	func folder(_ id: String) -> Folder? { folders.first { $0.id == id } }
+
+	/// Projects that aren't archived, by name (the browser's menu; Unfiled comes after them).
+	var liveProjects: [Project] {
+		projects.filter { $0.archived != true }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+	}
+
+	/// Whether the last refresh failed for want of a login.
+	var needsLogin: Bool {
+		if case .login = failure { true } else { false }
+	}
 
 	init() { readCache() }
 
@@ -69,14 +82,14 @@ final class Library {
 	// MARK: actions
 
 	/// A new ink note in a project root or folder.
-	func newInkNote(projectId: String?, folderId: String?) async throws -> Note {
-		let n = try await NoteSync.create(title: "Untitled", projectId: projectId, folderId: folderId)
+	func newInkNote(title: String, projectId: String?, folderId: String?) async throws -> Note {
+		let n = try await NoteSync.create(title: named(title, "Untitled"), projectId: projectId, folderId: folderId)
 		notes.append(n)
 		return n
 	}
 
-	func newFolder(projectId: String?, parentId: String?) async throws -> Folder {
-		let body: [String: String?] = ["name": "New folder", "projectId": projectId, "parentId": parentId]
+	func newFolder(name: String, projectId: String?, parentId: String?) async throws -> Folder {
+		let body: [String: String?] = ["name": named(name, "New folder"), "projectId": projectId, "parentId": parentId]
 		let f = try JSONDecoder().decode(Folder.self, from: try await Server.write("POST", "api/folders", body, "POST folder"))
 		folders.append(f)
 		return f
@@ -183,25 +196,34 @@ final class Library {
 		writeCache()
 	}
 
-	/// Today's daily note (created from the settings' template on first use, as the web does);
-	/// returns its id.
-	func todayNote() async throws -> String {
-		let f = DateFormatter()
-		f.calendar = Calendar(identifier: .gregorian)
-		f.locale = Locale(identifier: "en_US_POSIX")
-		f.dateFormat = "yyyy-MM-dd"
-		let day = f.string(from: Date())
+	/// Uploads files picked in Files into a project root or folder (as they are); returns how many
+	/// couldn't be read or sent.
+	func importFiles(_ urls: [URL], projectId: String?, folderId: String?) async -> Int {
+		var failed = 0
+		for url in urls {
+			let scoped = url.startAccessingSecurityScopedResource()
+			defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+			guard let data = try? Data(contentsOf: url) else {
+				failed += 1
+				continue
+			}
+			let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+			do {
+				_ = try await Files.upload(data, name: url.lastPathComponent, mime: mime, tree: Files.Place(projectId: projectId, folderId: folderId))
+			} catch {
+				failed += 1
+			}
+		}
 		await refresh()
-		if let n = notes.first(where: { $0.daily == day }) { return n.id }
-		struct Settings: Decodable { var dailyTemplate: String? }
-		let template = (try? await Server.get("api/settings/settings", as: Settings.self))?.dailyTemplate
-		let body: [String: String?] = ["title": day, "type": "md", "daily": day, "content": template ?? ""]
-		let n = try JSONDecoder().decode(Note.self, from: try await Server.write("POST", "api/notes", body, "POST note"))
-		notes.append(n)
-		return n.id
+		return failed
 	}
 
 	// MARK: helpers
+
+	private func named(_ name: String, _ fallback: String) -> String {
+		let t = name.trimmingCharacters(in: .whitespacesAndNewlines)
+		return t.isEmpty ? fallback : t
+	}
 
 	private func patch(_ coll: String, _ id: String, _ body: [String: String?]) async throws {
 		try await Server.write("PATCH", "api/\(coll)/\(id)", body, "PATCH \(coll)")

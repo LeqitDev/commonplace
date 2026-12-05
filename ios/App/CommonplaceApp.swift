@@ -1,5 +1,5 @@
-// The iPad app of Commonplace (docs/native_swift.md): the shell (sidebar + notes tree, the web app
-// for the rest) and the native ink editor; `-lab` opens the editor alone on a scratch page.
+// The iPad app of Commonplace (docs/native_swift.md): the library and tabs of ink notes and files,
+// with the native ink editor; `-lab` opens the editor alone on a scratch page.
 import SwiftUI
 
 @main

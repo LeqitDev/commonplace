@@ -2,7 +2,8 @@
 // under its id (an upload gets a new one), so a download is kept in Caches/files/<id> and an
 // upload goes there too. Only what reads as the expected kind is kept (a login page served with
 // 200 isn't a file), and a kept copy that doesn't read any more is fetched again. PDFs added from
-// Files go into the notes tree beside the note, images are plain files.
+// Files go into the notes tree beside the note, images are plain files. Tabs and thumbnails read a
+// tree file through `local`: a copy under its own name, since QuickLook goes by the extension.
 import CommonplaceKit
 import Foundation
 import ImageIO
@@ -22,11 +23,13 @@ enum Files {
 		try? data.write(to: cached(fileId), options: .atomic)
 	}
 
-	enum Kind { case pdf, image }
+	/// `any`: whatever the server sends but a web page (the login's).
+	enum Kind { case pdf, image, any }
 
 	/// Whether `data` reads as a PDF (with pages) or an image.
 	static func valid(_ data: Data, _ kind: Kind) -> Bool {
 		switch kind {
+		case .any: return !data.isEmpty
 		case .pdf: return PageCache.pageSizes(data) != nil
 		case .image:
 			guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
@@ -48,6 +51,27 @@ enum Files {
 		guard !type.hasPrefix("text/html"), valid(d, kind) else { throw Server.Failure.notFile("GET file") }
 		keep(d, fileId)
 		return d
+	}
+
+	/// Whether the file is in the cache already (thumbnails of big files wait for it).
+	static func isCached(_ fileId: String) -> Bool {
+		FileManager.default.fileExists(atPath: cached(fileId).path)
+	}
+
+	/// The file as a local file named `name` (`Caches/open/<id>/<name>`), for QuickLook.
+	static func local(_ file: FileMeta) async throws -> URL {
+		let safe = file.name.replacingOccurrences(of: "/", with: "_")
+		let url = dir.deletingLastPathComponent().appending(path: "open/\(cached(file.id).lastPathComponent)/\(safe.isEmpty ? "file" : safe)")
+		if FileManager.default.fileExists(atPath: url.path) { return url }
+		let d = try await data(file.id, kind: kind(of: file.mime))
+		try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+		try d.write(to: url, options: .atomic)
+		return url
+	}
+
+	/// How a file of this type is checked (SVG isn't an image ImageIO reads).
+	static func kind(of mime: String) -> Kind {
+		mime == "application/pdf" ? .pdf : mime.hasPrefix("image/") && !mime.hasPrefix("image/svg") ? .image : .any
 	}
 
 	/// Where an upload goes in the notes tree: a project root or folder (nil project = Unfiled).
