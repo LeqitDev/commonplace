@@ -7,9 +7,9 @@
 	// the old scale (blurry after zooming in): once the zoom has rested for 150 ms the SVG is drawn
 	// anew, with lines kept at least half a device pixel wide as the iPad does.
 	import { untrack } from 'svelte';
-	import { marked } from 'marked';
 	import type { PDFDocumentProxy } from 'pdfjs-dist';
 	import { db, fetchDoc } from '#lib/data.svelte.ts';
+	import { mdHtml } from '#lib/markdown.ts';
 	import { touchMove, type View } from '#lib/canvas.ts';
 	import {
 		capsulePath,
@@ -370,8 +370,8 @@
 			class="absolute prose prose-sm max-w-none overflow-hidden prose-neutral dark:prose-invert"
 			{style}
 		>
-			<!-- eslint-disable-next-line svelte/no-at-html-tags -- the user's own text -->
-			{@html marked.parse(i.text)}
+			<!-- eslint-disable-next-line svelte/no-at-html-tags -- sanitised -->
+			{@html mdHtml(i.text)}
 		</div>
 	{/if}
 {/snippet}

@@ -1,6 +1,5 @@
 import { error } from '@sveltejs/kit';
-import { join } from 'node:path';
-import { FILES_DIR, put } from '#lib/server/db.ts';
+import { filePath, put } from '#lib/server/db.ts';
 import { part } from '#modules/mail/server/mail.ts';
 import type { RequestHandler } from './$types';
 
@@ -14,7 +13,7 @@ export const POST: RequestHandler = async ({ params, request }) => {
 		typeof p.content === 'string'
 			? new TextEncoder().encode(p.content)
 			: new Uint8Array(p.content as ArrayBuffer);
-	await Bun.write(join(FILES_DIR, id), content);
+	await Bun.write(filePath(id), content);
 	return Response.json(
 		put('files', {
 			id,

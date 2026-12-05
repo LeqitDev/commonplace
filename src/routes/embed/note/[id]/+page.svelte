@@ -2,11 +2,11 @@
 	// Note shown inside a canvas embed (iframe): solid background; markdown notes are editable
 	// (click the embed in Excalidraw to activate it), canvas and ink notes are shown as text.
 	import { page } from '$app/state';
-	import { marked } from 'marked';
 	import MarkdownEditor from '#lib/components/editor/MarkdownEditor.svelte';
 	import { api, fetchDoc } from '#lib/data.svelte.ts';
 	import { canvasText } from '#lib/canvas.ts';
 	import { inkText } from '#lib/ink.ts';
+	import { mdHtml } from '#lib/markdown.ts';
 	import { autosaver } from '#modules/notes/notes.ts';
 	import type { Note } from '#lib/types.ts';
 
@@ -51,8 +51,8 @@
 			<article
 				class="prose prose-sm max-w-none overflow-y-auto px-7 py-2 prose-neutral dark:prose-invert"
 			>
-				<!-- eslint-disable-next-line svelte/no-at-html-tags -- the user's own note -->
-				{@html marked.parse(
+				<!-- eslint-disable-next-line svelte/no-at-html-tags -- sanitised -->
+				{@html mdHtml(
 					note.type === 'ink' ? inkText(note.ink) : canvasText(note.scene?.elements)
 				)}
 			</article>

@@ -1,5 +1,4 @@
-import { join } from 'node:path';
-import { FILES_DIR, put } from '#lib/server/db.ts';
+import { filePath, put } from '#lib/server/db.ts';
 import type { RequestHandler } from './$types';
 
 // multipart: file, optional id (Excalidraw passes its own file ids),
@@ -9,7 +8,7 @@ export const POST: RequestHandler = async ({ request }) => {
 	const file = form.get('file') as File;
 	const id = (form.get('id') as string) || crypto.randomUUID();
 	const tree = form.has('projectId') || form.has('folderId');
-	await Bun.write(join(FILES_DIR, id), file);
+	await Bun.write(filePath(id), file);
 	return Response.json(
 		put('files', {
 			id,

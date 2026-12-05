@@ -11,6 +11,7 @@ services:
     environment:
       TZ: Europe/Berlin # used for nightly backups and floating times in ICS feeds
       REQUIRE_AUTH_HEADER: 'true' # reject requests that did not pass Authelia (no Remote-User header)
+      # PROXY_SECRET: <long random string> # NPM sends it as X-Proxy-Secret (README); others on the network get 401
       # Events and tasks in a CalDAV calendar (README: "Events and tasks on a CalDAV server"):
       # CALDAV_URL: http://radicale:5232/alex/commonplace/ # one calendar collection, VEVENT + VTODO
       # CALDAV_USER: alex

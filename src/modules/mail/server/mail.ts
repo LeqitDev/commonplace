@@ -16,7 +16,17 @@ import { convert, type FormatCallback } from 'html-to-text';
 import { parseDocument, DomUtils } from 'htmlparser2';
 import { join } from 'node:path';
 import ICAL from 'ical.js';
-import { FILES_DIR, featureOn, get, list, patch, put, remove, type Doc } from '#lib/server/db.ts';
+import {
+	FILES_DIR,
+	featureOn,
+	fileIdOk,
+	get,
+	list,
+	patch,
+	put,
+	remove,
+	type Doc
+} from '#lib/server/db.ts';
 import { changed, importEvent, setPartstat } from '#lib/server/dav.ts';
 import * as store from './mailstore.ts';
 import { addrOf, servers, type MailCtx } from '../mail.ts';
@@ -1085,7 +1095,7 @@ export async function compose(d: MailDraft, a: MailAccount, messageId: string) {
 	);
 	const files = (d.files ?? [])
 		.map((id) => get('files', id))
-		.filter((f): f is Doc => !!f)
+		.filter((f): f is Doc => !!f && fileIdOk(f.id))
 		.map((f) => ({
 			filename: f.name as string,
 			path: join(FILES_DIR, f.id),
@@ -1249,6 +1259,11 @@ export function inviteOf(p: Email): { ics: string; info: InviteInfo } | null {
 	}
 }
 
+/** May a REQUEST/CANCEL from `address` change this event? Only the organizer of an invitation
+ *  we have may; one we don't have yet may come from anyone. */
+export const sameOrganizer = (ev: CalEvent | null, address: string) =>
+	!ev?.invite || ev.invite.organizer.toLowerCase() === address.toLowerCase();
+
 /** In a sync: new invitations become tentative events, cancellations remove them. */
 async function handleInvites(id: string) {
 	const since = new Date(Date.now() - WINDOW).toISOString();
@@ -1261,6 +1276,8 @@ async function handleInvites(id: string) {
 		const seen = store.inviteSeq(info.uid);
 		if (seen !== null && seen >= info.sequence && info.method !== 'CANCEL') continue;
 		const ev = get('events', info.uid) as CalEvent | null;
+		// someone else (a co-attendee, a forged mail) can't cancel or move the meeting
+		if (!sameOrganizer(ev, info.organizer.address)) continue;
 		if (info.method === 'CANCEL') {
 			if (ev?.invite && seen !== -1) {
 				remove('events', info.uid);
@@ -1342,6 +1359,8 @@ export async function answerInvite(id: number, answer: keyof typeof ANSWER) {
 	const me =
 		info.attendees.find((x) => own.includes(x.address.toLowerCase()))?.address ?? a.address;
 	let ev = get('events', info.uid) as CalEvent | null;
+	if (!sameOrganizer(ev, info.organizer.address))
+		return { ok: false, error: 'This invitation is not from the meeting’s organizer' };
 	if (!ev && answer !== 'decline') {
 		importEvent(inv.ics, {
 			tentative: true,

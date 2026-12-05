@@ -21,5 +21,5 @@ RUN mkdir -p /data && chown bun:bun /data
 USER bun
 VOLUME /data
 EXPOSE 3000
-HEALTHCHECK --interval=1m CMD bun -e "fetch('http://localhost:3000/api/settings',{headers:{'remote-user':'healthcheck'}}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+HEALTHCHECK --interval=1m CMD bun -e "fetch('http://localhost:3000/api/settings',{headers:{'remote-user':'healthcheck','x-proxy-secret':process.env.PROXY_SECRET??''}}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
 CMD ["bun", "build/index.js"]

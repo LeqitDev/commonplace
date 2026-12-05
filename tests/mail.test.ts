@@ -1233,6 +1233,21 @@ describe('invitations', () => {
 	});
 });
 
+test('only the organizer of an invitation we have can update or cancel it', () => {
+	const ev = (invite?: { organizer: string }) =>
+		({ id: 'u', title: 't', start: '2026-12-10', invite }) as Parameters<
+			typeof mail.sameOrganizer
+		>[0];
+	expect(mail.sameOrganizer(null, 'anyone@x.example')).toBe(true); // a new invitation
+	expect(mail.sameOrganizer(ev(), 'anyone@x.example')).toBe(true); // not an invitation (checked elsewhere)
+	expect(mail.sameOrganizer(ev({ organizer: 'seminar@uni.example' }), 'Seminar@Uni.example')).toBe(
+		true
+	);
+	expect(mail.sameOrganizer(ev({ organizer: 'seminar@uni.example' }), 'anna@uni.example')).toBe(
+		false
+	);
+});
+
 describe.skipIf(!IMAP || !SMTP)('invitations against IMAP + SMTP', () => {
 	const [host, port] = (IMAP ?? ':').split(':');
 	const [shost, sport] = (SMTP ?? ':').split(':');

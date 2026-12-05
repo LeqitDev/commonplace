@@ -2,6 +2,15 @@
 
 Newest first. Each entry says what changed, whether existing data keeps working, and what to do when upgrading.
 
+## 2026-12-05: Security fixes (file ids, sandboxed files, invitations, optional `PROXY_SECRET`)
+
+**No action needed.** Data works as is.
+
+- **File ids** must match `^[\w-]+(\.[\w-]+)*$` (UUIDs, Excalidraw ids, ink tiles `<noteId>.<hash>`): an id with `/`, `\`, `..` or a leading dot is refused (400) by `/api/upload`, `POST /api/files` and `/files/<id>`. The app never made such ids; check with `sqlite3 data/commonplace.db "SELECT id FROM docs WHERE coll='files' AND (id LIKE '%/%' OR id LIKE '%..%' OR id LIKE '.%')"` (expect no rows).
+- **`/files/<id>`** answers with `Content-Security-Policy: sandbox` (except PDFs) and `X-Content-Type-Options: nosniff`: an HTML or SVG file opened directly shows as an inert document instead of running scripts as the app.
+- **Invitations**: an update or cancellation of an invitation already in the calendar counts only when it comes from that invitation's organizer.
+- **`PROXY_SECRET`** (optional env): when set, every request must carry `X-Proxy-Secret` with that value. To use it: generate one (`openssl rand -hex 32`), add `PROXY_SECRET: <value>` to the service's `environment` in `docker-compose.yml`, add `proxy_set_header X-Proxy-Secret "<value>";` to the NPM host's `location /` block (README), rebuild (the image's healthcheck now sends it too) and restart. Without it nothing changes.
+
 ## 2026-12-03: Ink: grid/free PDF layouts, page `slot`/`alone`/`space`, stroke `on`
 
 **No action needed.** Old data works as is; every new field is optional and nil is not written.

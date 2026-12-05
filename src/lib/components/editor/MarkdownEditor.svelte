@@ -55,7 +55,8 @@
 		else if (href.startsWith('/') && window.top !== window)
 			window.top!.location.href = href; // canvas embed
 		else if (href.startsWith('/')) goto(href);
-		else window.open(href, '_blank', 'noopener');
+		// other schemes (javascript:, data:, …) are not followed
+		else if (/^(https?|mailto):/i.test(href)) window.open(href, '_blank', 'noopener');
 	}
 
 	/** The uploaded file whose link or picture was right-clicked (the menu is about it then). */

@@ -38,6 +38,15 @@ export type Doc = { id: string; [k: string]: any };
 
 const BACKUPS = join(DATA_DIR, 'backups');
 
+/** A file id that names a file inside FILES_DIR: UUIDs, Excalidraw's ids, ink tiles
+ *  `<noteId>.<hash>`. No `/`, `\`, `..` or leading dot, so it can't reach outside. */
+export const fileIdOk = (id: string) => /^[\w-]+(\.[\w-]+)*$/.test(id);
+/** Where a file's blob is; a bad id answers 400. */
+export function filePath(id: string) {
+	if (!fileIdOk(id)) error(400, 'Bad file id');
+	return join(FILES_DIR, id);
+}
+
 /** The app was called Planner until 2026-11-24: `planner.db` and the backups `planner-<date>.db`
  *  get the new name once, before the database is opened. Returns the file to open. */
 function renameLegacyFiles() {
@@ -159,6 +168,7 @@ export const put = db.transaction((coll: Coll, doc: Doc): Doc => {
 		createdAt: doc.createdAt ?? now,
 		updatedAt: now
 	};
+	if (coll === 'files') filePath(doc.id); // its blob must live in FILES_DIR
 	sql.put.run(coll, doc.id, JSON.stringify(doc));
 	reindex(coll, doc, doc.id);
 	return doc;
@@ -191,7 +201,7 @@ export const remove = db.transaction((coll: Coll, id: string): Doc | null => {
 	const cur = get(coll, id);
 	sql.del.run(coll, id);
 	reindex(coll, null, id);
-	if (coll === 'files') rmSync(join(FILES_DIR, id), { force: true });
+	if (coll === 'files' && fileIdOk(id)) rmSync(join(FILES_DIR, id), { force: true });
 	if (coll === 'feeds')
 		for (const d of list('feed_event', { where: { feedId: id } })) remove('feed_event', d.id);
 	return cur;

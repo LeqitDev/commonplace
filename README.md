@@ -80,6 +80,7 @@ The container listens on port 3000 and is only reachable on the `proxy` network.
 | `DB_PATH` / `MAIL_DB_PATH`                    | unset   | put `commonplace.db` / `mail.db` somewhere other than `DATA_DIR`                                                                                    |
 | `MODULES`                                     | `all`   | build arg: which optional modules are built (see [Modules](#modules-building-and-switching-parts-off))                                              |
 | `REQUIRE_AUTH_HEADER`                         | unset   | `true` → 401 unless the request carries `Remote-User` (set by Authelia)                                                                             |
+| `PROXY_SECRET`                                | unset   | set → 401 unless the request carries `X-Proxy-Secret` with this value (sent by NPM, see below), so nothing else on the network can skip Authelia    |
 | `TZ`                                          | UTC     | server timezone (backups at 03:00, floating ICS times); set it to the timezone you use Commonplace in: recurring events are written to CalDAV in it |
 | `CALDAV_URL`                                  | unset   | CalDAV calendar that holds the events and tasks (see below)                                                                                         |
 | `CALDAV_USER` / `CALDAV_PASSWORD`             | unset   | its login (Basic auth)                                                                                                                              |
@@ -178,9 +179,12 @@ include /snippets/authelia-location.conf;
 location / {
     include /snippets/proxy.conf;
     include /snippets/authelia-authrequest.conf;   # sets Remote-User for the app
+    proxy_set_header X-Proxy-Secret "<the PROXY_SECRET value>";
     proxy_pass $forward_scheme://$server:$port;
 }
 ```
+
+`Remote-User` alone proves nothing to the app: any container on the `proxy` network can reach port 3000 and send one. With `PROXY_SECRET` set (e.g. `openssl rand -hex 32`) only requests carrying it are answered.
 
 3. In Authelia's `access_control`, add a rule for `commonplace.example.com` (`one_factor` or `two_factor`).
 

@@ -63,6 +63,20 @@ describe('document store', () => {
 		});
 		expect(db.search('payload')[0].snippet).not.toContain('<img');
 	});
+	test('file ids stay inside FILES_DIR', () => {
+		for (const ok of [crypto.randomUUID(), 'm0-spike.049357b806545e3e', 'a_B-1', 'f0e1d2c3'])
+			expect(db.fileIdOk(ok)).toBe(true);
+		for (const bad of ['../x', 'a/b', '..', '.hidden', 'a\\b', '', 'a..b', 'a.', '/etc/passwd'])
+			expect(db.fileIdOk(bad)).toBe(false);
+		expect(() => db.filePath('../x')).toThrow();
+		expect(() => db.put('files', { id: '../x', name: 'x' })).toThrow();
+		expect(db.get('files', '../x')).toBeNull();
+		// a bad id never removes a file outside (the DELETE route takes any id)
+		const canary = join(process.env.DATA_DIR!, 'canary');
+		writeFileSync(canary, 'still here');
+		db.remove('files', '../canary');
+		expect(existsSync(canary)).toBe(true);
+	});
 	test('range filter', () => {
 		db.put('feed_event', {
 			id: 'a',
